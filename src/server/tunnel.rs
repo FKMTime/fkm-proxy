@@ -21,7 +21,7 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::mpsc::{self, UnboundedReceiver},
-    time::Instant,
+    time::{Instant, timeout},
 };
 use tokio_rustls::{TlsAcceptor, rustls::pki_types};
 
@@ -32,6 +32,8 @@ const PONG_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
+/// Time a visitor or connector gets to send its request/ClientHello and finish TLS.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct Listeners {
     pub http: SocketAddr,
@@ -92,7 +94,7 @@ async fn connector_listener_tcp(addr: SocketAddr, state: AppState, tls: TlsAccep
 
         let (state, tls) = (state.clone(), tls.clone());
         tokio::spawn(async move {
-            let tls_stream = match tls.accept(stream).await {
+            let tls_stream = match accept_tls(&tls, stream).await {
                 Ok(s) => s,
                 Err(e) => {
                     return tracing::debug!("Connector TLS handshake from {peer} failed: {e}");
@@ -451,11 +453,13 @@ async fn handle_visitor(
     visitors: &Visitors,
 ) -> Result<()> {
     let state = &visitors.state;
-    let host = peek_host(&stream, ssl).await?;
+    let host = timeout(HANDSHAKE_TIMEOUT, peek_host(&stream, ssl))
+        .await
+        .context("timed out waiting for the request")??;
 
     if host == state.config.panel_domain {
         if ssl {
-            let tls = visitors.tls.accept(stream).await?;
+            let tls = accept_tls(&visitors.tls, stream).await?;
             panel::serve(tls, peer, visitors.panel.clone()).await;
         } else {
             panel::serve_https_redirect(stream, peer, state.config.https_port).await;
@@ -468,7 +472,7 @@ async fn handle_visitor(
         // The connector terminates TLS itself: pass the raw bytes through.
         (true, Ok(target)) if target.own_ssl => proxy(stream, target, state, true).await,
         (true, target) => {
-            let tls = visitors.tls.accept(stream).await?;
+            let tls = accept_tls(&visitors.tls, stream).await?;
             proxy_or_error(tls, target, state, true).await
         }
         (false, Ok(target)) if target.redirect_ssl => {
@@ -525,6 +529,16 @@ where
     let body = ERROR_HTML.replace("{MSG}", message);
     _ = write_http_resp(stream, 404, &body, "text/html").await;
     _ = stream.shutdown().await;
+}
+
+/// TLS handshake bounded by [`HANDSHAKE_TIMEOUT`], so stalled peers can't pile up.
+async fn accept_tls(
+    tls: &TlsAcceptor,
+    stream: TcpStream,
+) -> Result<tokio_rustls::server::TlsStream<TcpStream>> {
+    Ok(timeout(HANDSHAKE_TIMEOUT, tls.accept(stream))
+        .await
+        .context("TLS handshake timed out")??)
 }
 
 /// Reads the target host without consuming bytes: SNI for TLS, else `Host:`.

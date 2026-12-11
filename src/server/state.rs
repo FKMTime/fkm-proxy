@@ -35,6 +35,8 @@ pub struct Inner {
     routes: RwLock<Routes>,
     /// Visitor requests waiting for the connector to open a tunnel stream.
     pending: Mutex<HashMap<u128, oneshot::Sender<ConnectorStream>>>,
+    /// Serializes tunnel create/delete/rotate so the DB and `routes` stay in step.
+    pub tunnel_writes: tokio::sync::Mutex<()>,
 }
 
 #[derive(Clone)]
@@ -67,6 +69,7 @@ impl AppState {
             started_at: Utc::now(),
             routes: RwLock::default(),
             pending: Mutex::default(),
+            tunnel_writes: tokio::sync::Mutex::default(),
         }))
     }
 

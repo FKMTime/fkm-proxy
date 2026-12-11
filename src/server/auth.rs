@@ -79,17 +79,22 @@ async fn access_identity(
     state: &AppState,
 ) -> Result<Identity, ApiError> {
     let verifier = state.access.as_ref().ok_or_else(ApiError::unauthorized)?;
-    let cookie = access_cookie(headers);
-    let token = headers
-        .get(ACCESS_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .or(cookie)
-        .ok_or_else(ApiError::unauthorized)?;
-
-    let email = verifier.verify(token).await.map_err(|e| {
-        tracing::debug!("Rejected Access token: {e}");
-        ApiError::unauthorized()
-    })?;
+    let cookies = access_cookies(headers);
+    let header = headers.get(ACCESS_HEADER).and_then(|v| v.to_str().ok());
+    // Several cookies can share the name (a tunnel subdomain can set one on the
+    // parent domain), so a junk value must not shadow the real session.
+    let mut email = None;
+    for token in header.into_iter().chain(cookies.iter().copied()) {
+        match verifier.verify(token).await {
+            Ok(e) => {
+                email = Some(e);
+                break;
+            }
+            Err(e) => tracing::debug!("Rejected Access token: {e}"),
+        }
+    }
+    let email = email.ok_or_else(ApiError::unauthorized)?;
+    let cookie = cookies.first();
 
     // Cloudflare adds the header to browser requests too, so any request that
     // carries the session cookie is treated as cookie-authenticated.
@@ -106,16 +111,17 @@ async fn access_identity(
     })
 }
 
-fn access_cookie(headers: &HeaderMap) -> Option<&str> {
+fn access_cookies(headers: &HeaderMap) -> Vec<&str> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
-        .find_map(|pair| {
+        .filter_map(|pair| {
             let (name, value) = pair.trim().split_once('=')?;
             (name == ACCESS_COOKIE).then_some(value)
         })
+        .collect()
 }
 
 fn is_mutation(method: &Method) -> bool {
@@ -154,15 +160,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finds_access_cookie() {
+    fn finds_every_access_cookie() {
         let mut headers = HeaderMap::new();
         headers.insert(
             header::COOKIE,
-            "a=b; CF_Authorization=tok.en.x; c=d".parse().unwrap(),
+            "a=b; CF_Authorization=junk; c=d; CF_Authorization=tok.en.x"
+                .parse()
+                .unwrap(),
         );
-        assert_eq!(access_cookie(&headers), Some("tok.en.x"));
+        assert_eq!(access_cookies(&headers), ["junk", "tok.en.x"]);
         headers.insert(header::COOKIE, "CF_Authorizationx=1".parse().unwrap());
-        assert_eq!(access_cookie(&headers), None);
+        assert!(access_cookies(&headers).is_empty());
     }
 
     #[test]

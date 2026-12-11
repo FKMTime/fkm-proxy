@@ -200,6 +200,15 @@ fn write_sample(conn: &mut Connection, s: &Sample) -> rusqlite::Result<()> {
         if t.is_zero() && !online {
             continue;
         }
+        // Also skips tunnels deleted after the sample was taken.
+        let exists = tx.execute(
+            "UPDATE tunnels SET bytes_in = bytes_in + ?2, bytes_out = bytes_out + ?3,
+                requests = requests + ?4 WHERE name = ?1",
+            params![name, t.bytes_in, t.bytes_out, t.requests],
+        )? > 0;
+        if !exists {
+            continue;
+        }
         tx.execute(
             "INSERT INTO stats_minute (tunnel, ts, bytes_in, bytes_out, requests, online)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -209,11 +218,6 @@ fn write_sample(conn: &mut Connection, s: &Sample) -> rusqlite::Result<()> {
                 requests = requests + excluded.requests,
                 online = max(online, excluded.online)",
             params![name, s.ts, t.bytes_in, t.bytes_out, t.requests, online],
-        )?;
-        tx.execute(
-            "UPDATE tunnels SET bytes_in = bytes_in + ?2, bytes_out = bytes_out + ?3,
-                requests = requests + ?4 WHERE name = ?1",
-            params![name, t.bytes_in, t.bytes_out, t.requests],
         )?;
     }
     tx.execute(

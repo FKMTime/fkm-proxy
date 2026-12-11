@@ -139,6 +139,7 @@ impl AppState {
         self.rules.validate(name)?;
         validate_description(description)?;
 
+        let _guard = self.tunnel_writes.lock().await;
         let token: u128 = rand::random();
         let inserted = insert_tunnel(&self.db, name, token, description).await?;
         if !inserted {
@@ -172,6 +173,7 @@ impl AppState {
 
     /// Deletes the tunnel, its stats, and drops its live connector.
     pub async fn delete_tunnel(&self, name: &str) -> Result<(), TunnelError> {
+        let _guard = self.tunnel_writes.lock().await;
         let owned = name.to_owned();
         let deleted = self
             .db
@@ -204,6 +206,7 @@ impl AppState {
 
     /// Issues a new token; the connector using the old one is disconnected.
     pub async fn rotate_token(&self, name: &str) -> Result<u128, TunnelError> {
+        let _guard = self.tunnel_writes.lock().await;
         let token: u128 = rand::random();
         let owned = name.to_owned();
         let changed = self
@@ -325,20 +328,35 @@ pub async fn import_legacy_domains(
 
     let legacy: LegacyDomains = serde_json::from_str(&tokio::fs::read_to_string(path).await?)?;
     let mut report = ImportReport::default();
+    let mut valid = Vec::new();
     let mut entries: Vec<_> = legacy.domains.into_iter().collect();
     entries.sort();
     for (domain, token) in entries {
-        let name = rules.name_of(&domain).filter(|n| rules.validate(n).is_ok());
-        match name {
-            Some(name) if insert_tunnel(db, name, token, "").await? => {
+        match rules.name_of(&domain).filter(|n| rules.validate(n).is_ok()) {
+            Some(name) => {
                 report.imported.push(name.to_owned());
+                valid.push((name.to_owned(), token));
             }
-            _ => {
+            None => {
                 tracing::warn!("Skipping legacy domain {domain:?}: not a valid <name>.<DOMAIN>");
                 report.skipped.push(domain);
             }
         }
     }
+
+    // All or nothing: a partial import would block the retry on next start.
+    db.call(move |conn| {
+        let tx = conn.transaction()?;
+        let now = db::now();
+        for (name, token) in &valid {
+            tx.execute(
+                "INSERT INTO tunnels (name, token, description, created_at) VALUES (?1, ?2, '', ?3)",
+                params![name, token.to_string(), now],
+            )?;
+        }
+        tx.commit()
+    })
+    .await?;
 
     let mut renamed = path.as_os_str().to_owned();
     renamed.push(".imported");

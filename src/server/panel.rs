@@ -9,9 +9,12 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use http::{HeaderValue, Method, StatusCode, Uri, header};
-use hyper_util::{rt::TokioIo, service::TowerToHyperService};
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    service::TowerToHyperService,
+};
 use rust_embed::RustEmbed;
-use std::{convert::Infallible, net::SocketAddr};
+use std::{convert::Infallible, net::SocketAddr, time::Duration};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tower::ServiceExt;
 
@@ -19,6 +22,8 @@ use tower::ServiceExt;
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
     connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 const BODY_LIMIT: usize = 64 * 1024;
+/// Also bounds idle keep-alive connections, since hyper applies it to every request.
+const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(20);
 const IMMUTABLE_PREFIX: &str = "_app/immutable/";
 const NOT_BUILT_HTML: &str = "<!doctype html><title>fkm-proxy</title>\
     <p>The panel was not built into this binary. The API is available at <code>/api/v1</code>.</p>";
@@ -109,6 +114,8 @@ where
         req
     });
     let res = hyper::server::conn::http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_READ_TIMEOUT)
         .serve_connection(TokioIo::new(stream), TowerToHyperService::new(service))
         .await;
     if let Err(e) = res {
@@ -132,6 +139,8 @@ where
         }
     });
     let res = hyper::server::conn::http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_READ_TIMEOUT)
         .serve_connection(TokioIo::new(stream), service)
         .await;
     if let Err(e) = res {

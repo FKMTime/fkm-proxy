@@ -5,6 +5,8 @@ edition = "2024"
 license = "MIT"
 description = "Fkm proxy client & server"
 repository = "https://github.com/FKMTime/fkm-proxy"
+# The server embeds the built panel (gitignored), so ship that, not its sources.
+include = ["/src", "/panel/build", "/README.md"]
 
 [[bin]]
 name = "fkm-proxy-client"

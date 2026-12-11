@@ -77,9 +77,17 @@ export function mockApi(opts: { role: 'admin' | 'tunnels' }): Plugin {
 		if (!t) throw new HttpError(404, 'not_found', `Tunnel "${name}" not found`);
 		return t;
 	};
+	/** Plausible fluctuating live throughput: a slow wave per tunnel plus jitter. */
+	const liveRate = (t: (typeof db.tunnels)[number]) => {
+		if (!t.online) return { bytes_in: 0, bytes_out: 0 };
+		const phase = [...t.name].reduce((a, c) => a + c.charCodeAt(0), 0);
+		const wave = 0.6 + 0.4 * Math.sin(Date.now() / 9000 + phase);
+		const out = t.weight * 4e6 * wave * (0.8 + 0.4 * Math.random());
+		return { bytes_in: Math.round(out * 0.13), bytes_out: Math.round(out) };
+	};
 	const pub = (t: (typeof db.tunnels)[number]) => {
 		const { token: _token, weight: _weight, ...rest } = t;
-		return rest;
+		return { ...rest, rate: liveRate(t) };
 	};
 	const admin = () => {
 		if (opts.role !== 'admin') throw new HttpError(403, 'forbidden', 'Requires role admin');
@@ -116,6 +124,13 @@ export function mockApi(opts: { role: 'admin' | 'tunnels' }): Plugin {
 					...s,
 					tunnels_total: db.tunnels.length,
 					connectors_online: db.tunnels.filter((t) => t.online).length,
+					rate: db.tunnels.map(liveRate).reduce(
+						(a, r) => ({
+							bytes_in: a.bytes_in + r.bytes_in,
+							bytes_out: a.bytes_out + r.bytes_out
+						}),
+						{ bytes_in: 0, bytes_out: 0 }
+					),
 					top_tunnels: top
 				}
 			];

@@ -2,9 +2,9 @@
 	import { resolve } from '$app/paths';
 	import { api, errorMessage } from '#lib/api.js';
 	import { prefs } from '#lib/session.svelte.js';
-	import { pollWhileVisible } from '#lib/poll.svelte.js';
-	import { bytes, num } from '#lib/format.js';
-	import type { OverviewStats } from '#lib/types.js';
+	import { LIVE_MS, pollWhileVisible } from '#lib/poll.svelte.js';
+	import { bytes, num, rate } from '#lib/format.js';
+	import type { OverviewStats, Rate } from '#lib/types.js';
 	import RangeSwitch from '#lib/components/RangeSwitch.svelte';
 	import StatCard from '#lib/components/StatCard.svelte';
 	import TrafficCharts from '#lib/components/TrafficCharts.svelte';
@@ -33,6 +33,25 @@
 		load();
 	});
 	pollWhileVisible(load);
+
+	// Live throughput: /tunnels is cheap, /stats is not.
+	let live = $state<Rate | null>(null);
+	async function loadLive() {
+		try {
+			const tunnels = await api.tunnels();
+			live = tunnels.reduce(
+				(sum, t) => ({
+					bytes_in: sum.bytes_in + t.rate.bytes_in,
+					bytes_out: sum.bytes_out + t.rate.bytes_out
+				}),
+				{ bytes_in: 0, bytes_out: 0 }
+			);
+		} catch {
+			// The heavy refresh reports errors.
+		}
+	}
+	pollWhileVisible(loadLive, LIVE_MS);
+	const now = $derived(live ?? stats?.rate);
 </script>
 
 <svelte:head><title>Overview · fkm-proxy</title></svelte:head>
@@ -47,7 +66,12 @@
 {#if !stats}
 	{#if !error}<Spinner />{/if}
 {:else}
-	<div class="mb-4 grid grid-cols-2 gap-4 lg:grid-cols-5">
+	<div class="mb-4 grid grid-cols-2 gap-4 lg:grid-cols-6">
+		<StatCard
+			label="Live"
+			value="↓ {rate(now?.bytes_in ?? 0)}"
+			sub="↑ {rate(now?.bytes_out ?? 0)}"
+		/>
 		<StatCard label="Tunnels" value={num(stats.tunnels_total)} />
 		<StatCard
 			label="Connectors online"

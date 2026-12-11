@@ -12,6 +12,9 @@ export function bytes(n: number, digits = 1): string {
 	return (n < 0 ? '-' : '') + s + ' ' + UNITS[i];
 }
 
+/** Bytes per second, e.g. `1.2 MB/s`. */
+export const rate = (n: number) => bytes(n) + '/s';
+
 const nf = new Intl.NumberFormat('en');
 const cf = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
 

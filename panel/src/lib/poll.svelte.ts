@@ -1,3 +1,6 @@
+/** Refresh interval for live throughput numbers. */
+export const LIVE_MS = 2500;
+
 /**
  * Run `fn` every `ms` while the tab is visible (and once immediately when it becomes visible
  * again after being hidden). Call inside a component; cleans up on destroy.

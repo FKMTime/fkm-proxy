@@ -4,8 +4,8 @@
 	import { goto } from '$app/navigation';
 	import { api, ApiError, errorMessage } from '#lib/api.js';
 	import { prefs } from '#lib/session.svelte.js';
-	import { pollWhileVisible, useNow } from '#lib/poll.svelte.js';
-	import { bytes, datetime, duration, num, relative } from '#lib/format.js';
+	import { LIVE_MS, pollWhileVisible, useNow } from '#lib/poll.svelte.js';
+	import { bytes, datetime, duration, num, rate, relative } from '#lib/format.js';
 	import type { Stats, Tunnel } from '#lib/types.js';
 	import StatusBadge from '#lib/components/StatusBadge.svelte';
 	import Spinner from '#lib/components/Spinner.svelte';
@@ -65,10 +65,9 @@
 		void prefs.range;
 		loadStats();
 	});
-	pollWhileVisible(() => {
-		loadTunnel();
-		loadStats();
-	});
+	pollWhileVisible(loadStats);
+	// The tunnel object carries the live rate.
+	pollWhileVisible(loadTunnel, LIVE_MS);
 
 	// Description editing
 	let editing = $state(false);
@@ -254,6 +253,10 @@
 					<dd class="uppercase">{c.transport}</dd>
 					<dt class="text-muted">Version</dt>
 					<dd>{c.version}</dd>
+					<dt class="text-muted">Now</dt>
+					<dd class="tabular-nums">
+						↓ {rate(tunnel.rate.bytes_in)} · ↑ {rate(tunnel.rate.bytes_out)}
+					</dd>
 					<dt class="text-muted">Connected</dt>
 					<dd title={datetime(c.connected_at)}>{duration(c.connected_at, clock.now)} ago</dd>
 					<dt class="text-muted">Flags</dt>

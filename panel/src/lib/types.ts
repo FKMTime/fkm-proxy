@@ -18,6 +18,12 @@ export interface Totals {
 	requests: number;
 }
 
+/** Live throughput in bytes per second. */
+export interface Rate {
+	bytes_in: number;
+	bytes_out: number;
+}
+
 export interface Tunnel {
 	name: string;
 	domain: string;
@@ -27,6 +33,7 @@ export interface Tunnel {
 	online: boolean;
 	connector: Connector | null;
 	totals: Totals;
+	rate: Rate;
 }
 
 export interface ApiKey {
@@ -55,6 +62,7 @@ export interface Stats {
 export interface OverviewStats extends Stats {
 	tunnels_total: number;
 	connectors_online: number;
+	rate: Rate;
 	top_tunnels: (Totals & { name: string })[];
 }
 

@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { api, errorMessage } from '#lib/api.js';
-	import { pollWhileVisible, useNow } from '#lib/poll.svelte.js';
-	import { bytes, num, relative, datetime } from '#lib/format.js';
+	import { LIVE_MS, pollWhileVisible, useNow } from '#lib/poll.svelte.js';
+	import { bytes, num, rate, relative, datetime } from '#lib/format.js';
 	import type { Tunnel } from '#lib/types.js';
 	import StatusBadge from '#lib/components/StatusBadge.svelte';
 	import Spinner from '#lib/components/Spinner.svelte';
@@ -26,7 +26,8 @@
 		}
 	}
 	load();
-	pollWhileVisible(load);
+	// The list carries the live rates, so it refreshes at the live interval.
+	pollWhileVisible(load, LIVE_MS);
 
 	const filtered = $derived.by(() => {
 		const q = query.trim().toLowerCase();
@@ -119,6 +120,7 @@
 					<th>Domain</th>
 					<th>Description</th>
 					<th>Last connected</th>
+					<th class="text-right">Now</th>
 					<th class="text-right">In</th>
 					<th class="text-right">Out</th>
 					<th class="text-right">Requests</th>
@@ -153,6 +155,13 @@
 						<td class="whitespace-nowrap" title={datetime(t.last_connected_at)}>
 							{t.online ? 'now' : relative(t.last_connected_at, clock.now)}
 						</td>
+						<td class="text-right text-xs whitespace-nowrap tabular-nums">
+							{#if t.online}
+								↓ {rate(t.rate.bytes_in)}<br />↑ {rate(t.rate.bytes_out)}
+							{:else}
+								<span class="text-muted">—</span>
+							{/if}
+						</td>
 						<td class="text-right whitespace-nowrap tabular-nums">{bytes(t.totals.bytes_in)}</td>
 						<td class="text-right whitespace-nowrap tabular-nums">{bytes(t.totals.bytes_out)}</td>
 						<td class="text-right tabular-nums">{num(t.totals.requests)}</td>
@@ -168,7 +177,7 @@
 					</tr>
 				{:else}
 					<tr>
-						<td colspan="9" class="py-8 text-center text-muted">No tunnels match the filter.</td>
+						<td colspan="10" class="py-8 text-center text-muted">No tunnels match the filter.</td>
 					</tr>
 				{/each}
 			</tbody>

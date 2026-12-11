@@ -34,6 +34,8 @@ const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
 /// Time a visitor or connector gets to send its request/ClientHello and finish TLS.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Concurrent tunnel streams per QUIC connector (TCP connectors have no limit).
+const QUIC_MAX_STREAMS: u32 = 10_000;
 
 pub struct Listeners {
     pub http: SocketAddr,
@@ -136,7 +138,10 @@ async fn connector_listener_quic(addr: SocketAddr, state: AppState) -> Result<()
     ));
     Arc::get_mut(&mut server_config.transport)
         .context("QUIC transport config is shared")?
-        .max_concurrent_uni_streams(0_u8.into());
+        .max_concurrent_uni_streams(0_u8.into())
+        // Every visitor connection is a stream; quinn's default of 100 made
+        // the 100th open websocket or download block all new requests.
+        .max_concurrent_bidi_streams(QUIC_MAX_STREAMS.into());
 
     let endpoint = quinn::Endpoint::server(server_config, addr)?;
     tracing::info!("Connector (QUIC) listening on {addr}");

@@ -36,6 +36,9 @@ const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Concurrent tunnel streams per QUIC connector (TCP connectors have no limit).
 const QUIC_MAX_STREAMS: u32 = 10_000;
+/// Connection-wide receive window. quinn's default is unlimited, so with
+/// 10k streams an unauthenticated peer could make us buffer ~12.5 GB.
+const QUIC_RECEIVE_WINDOW: u32 = 64 * 1024 * 1024;
 
 pub struct Listeners {
     pub http: SocketAddr,
@@ -141,7 +144,8 @@ async fn connector_listener_quic(addr: SocketAddr, state: AppState) -> Result<()
         .max_concurrent_uni_streams(0_u8.into())
         // Every visitor connection is a stream; quinn's default of 100 made
         // the 100th open websocket or download block all new requests.
-        .max_concurrent_bidi_streams(QUIC_MAX_STREAMS.into());
+        .max_concurrent_bidi_streams(QUIC_MAX_STREAMS.into())
+        .receive_window(QUIC_RECEIVE_WINDOW.into());
 
     let endpoint = quinn::Endpoint::server(server_config, addr)?;
     tracing::info!("Connector (QUIC) listening on {addr}");
@@ -351,7 +355,9 @@ where
     let mut pong_deadline: Option<Instant> = None;
 
     loop {
+        // Biased so a pong already in the buffer wins over its deadline.
         tokio::select! {
+            biased;
             req = rx.recv() => match req {
                 Some(TunnelRequest::Close { reason, exit }) => {
                     let packet = ConnectorPacket {

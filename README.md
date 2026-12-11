@@ -22,9 +22,42 @@ All traffic will be encrypted using your own ssl on your own local webserver (fk
 > [!NOTE]
 > If you are using https redirection (from fkm-proxy-client binary), you also need to set `--addr` argument (you can set anything, it won't be used)
 
-## Dev
-### Server
-To run dev server use this command (with local ssl cert generation):
+## Server
+
+### Configuration
+All options can be passed as flags or environment variables (a `.env` file is read too).
+
+| Variable | Default | Description |
+|---|---|---|
+| `DOMAIN` | (required) | Tunnels are served on `<name>.<DOMAIN>` |
+| `PANEL_DOMAIN` | `DOMAIN` | Host serving the management panel and API. If it is `<label>.<DOMAIN>`, that label can't be used as a tunnel name |
+| `CONFIG_PATH` | `./data` | Certificates (`certs.pem`, `privkey.pem`), `ssh.key` and the database `fkm-proxy.db` |
+| `BIND_NONSSL` / `BIND_SSL` | `127.0.0.1:80` / `127.0.0.1:443` | Visitor listeners (HTTP / HTTPS) |
+| `DISPLAY_NONSSL_PORT` / `DISPLAY_SSL_PORT` | bind ports | Ports shown to clients and used in redirects (when behind another proxy) |
+| `BIND_CONNECTOR` | `0.0.0.0:6969` | Client (connector) listener, TCP and QUIC |
+| `BIND_SSH` | `127.0.0.1:2222` | SSH listener |
+| `TUNNEL_TIMEOUT` | `2500` | Milliseconds a client has to open a requested tunnel |
+| `CF_ACCESS_TEAM_DOMAIN` | | Cloudflare Access team domain (e.g. `myteam.cloudflareaccess.com`) for panel logins |
+| `CF_ACCESS_AUD` | | Audience tag of the Cloudflare Access application |
+| `RUST_LOG` | `info` | Log filter, e.g. `debug` or `fkm_proxy_server=debug` |
+
+Without `CF_ACCESS_TEAM_DOMAIN`/`CF_ACCESS_AUD` the panel login is disabled and only API keys work.
+
+On first start, an existing `domains.json` (pre-0.4) is imported into the database: entries named
+`<name>.<DOMAIN>` keep their tokens, anything else is skipped and logged. The file is then renamed to
+`domains.json.imported`.
+
+### Management API
+Tunnels, tokens, API keys, stats and the audit log are managed through the panel or the HTTP API on
+`PANEL_DOMAIN`, documented in [docs/api.md](docs/api.md).
+
+To create the first API key, run on the server (it prints the key once):
+```bash
+fkm-proxy-server create-api-key --name admin --role admin
+```
+
+### Dev
+To run a dev server with a generated self-signed certificate:
 ```bash
 BIND_NONSSL=0.0.0.0:8080 BIND_SSL=0.0.0.0:8443 cargo run --bin fkm-proxy-server -- --domain testlocal.filipton.space --generate-cert
 ```
@@ -32,18 +65,21 @@ BIND_NONSSL=0.0.0.0:8080 BIND_SSL=0.0.0.0:8443 cargo run --bin fkm-proxy-server 
 > [!NOTE]
 > *.testlocal.filipton.space is pointing to 127.0.0.1. You can also just use localhost as your domain.
 
-
-To create new tunnel use your browser, and type panel url, or generate it using simple CURL:
+Create an API key and a tunnel:
 ```bash
-curl -X POST http://testlocal.filipton.space:8080/create?url=test
+KEY=$(cargo run -q --bin fkm-proxy-server -- create-api-key --name dev --role admin)
+curl -sk -X POST https://testlocal.filipton.space:8443/api/v1/tunnels \
+  -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+  -d '{"name":"test"}'
 ```
-> [!IMPORTANT]
-> Panel domain can be specified using --panel-domain argument, by default its using --domain argument value.
 
-It will return something like this:
+It returns the tunnel and its token:
 ```json
-{"url":"test","token":"178744005062729538121086180162812072708"}
+{"tunnel":{"name":"test","domain":"test.testlocal.filipton.space",...},"token":"178744005062729538121086180162812072708"}
 ```
+
+The panel is a SvelteKit app in `panel/`; `pnpm build` there before `cargo build` embeds it into the server
+binary (the Docker image does this).
 
 
 ### Client

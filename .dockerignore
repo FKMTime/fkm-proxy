@@ -1,1 +1,5 @@
 target
+data
+panel/node_modules
+panel/build
+panel/.svelte-kit

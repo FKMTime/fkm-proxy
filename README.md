@@ -82,6 +82,17 @@ It returns the tunnel and its token:
 The panel is a SvelteKit app in `panel/`; `pnpm build` there before `cargo build` embeds it into the server
 binary (the Docker image does this).
 
+### Tests and benchmarks
+`cargo test` includes end-to-end tests in `tests/network.rs`: real server and client processes with a
+fault-injecting relay on the connector link (latency, jitter, shared bandwidth cap, UDP loss, blackhole,
+RST/FIN cuts, flaps). The real-outage tests drop packets with `tc netem` and run only with passwordless
+`sudo` (they skip themselves otherwise; `FKM_NETEM=0` skips them too).
+
+Benchmarks (time to first byte and throughput for TCP and QUIC on bad links; TCP loss rows need netem):
+```bash
+cargo test --release --test bench -- --ignored --nocapture
+```
+
 
 ### Client
 To run client (using custom proxy server) use this command:

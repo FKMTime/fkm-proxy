@@ -1,4 +1,4 @@
-FROM rust:1.88-alpine AS proxy-builder
+FROM rust:1.100-alpine AS proxy-builder
 RUN apk add --no-cache musl-dev
 
 WORKDIR /build

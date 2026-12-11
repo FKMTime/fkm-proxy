@@ -59,7 +59,7 @@ impl FingerprintVerifier {
 
         Ok(Arc::new(Self {
             expected: normalized,
-            provider: Arc::new(rustls::crypto::ring::default_provider()),
+            provider: Arc::new(crypto_provider()),
         }))
     }
 
@@ -186,7 +186,7 @@ impl ServerCertVerifier for NoCertVerification {
 pub struct SkipQuicServerVerification(Arc<rustls::crypto::CryptoProvider>);
 impl SkipQuicServerVerification {
     pub fn new() -> Arc<Self> {
-        Arc::new(Self(Arc::new(rustls::crypto::ring::default_provider())))
+        Arc::new(Self(Arc::new(crypto_provider())))
     }
 }
 
@@ -233,4 +233,12 @@ impl rustls::client::danger::ServerCertVerifier for SkipQuicServerVerification {
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
         self.0.signature_verification_algorithms.supported_schemes()
     }
+}
+
+/// The ring-backed rustls provider. rustls deprecated it in favour of
+/// aws-lc-rs (post-quantum key exchange), which is harder to build for musl;
+/// ring stays the backend until that changes.
+#[allow(deprecated)]
+pub fn crypto_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
 }

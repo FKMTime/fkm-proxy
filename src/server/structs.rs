@@ -70,7 +70,7 @@ impl SharedProxyState {
         nonssl_port: u16,
         ssl_port: u16,
     ) -> Self {
-        let rng = tokio_rustls::rustls::crypto::ring::default_provider();
+        let rng = fkm_proxy::utils::certs::crypto_provider();
 
         SharedProxyState {
             consts: Arc::new(ConstProxyState {

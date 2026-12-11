@@ -3,8 +3,10 @@ use anyhow::Result;
 use fkm_proxy::utils::ConnectorStream;
 use fkm_proxy::utils::ssh::SshPacketHeader;
 use russh::keys::PrivateKey;
-use russh::server::{Auth, Msg, Server as _, Session};
-use russh::{Channel, ChannelId, Disconnect, MethodKind, MethodSet, Preferred, Pty};
+use russh::server::{Auth, ChannelOpenHandle, Msg, Server as _, Session};
+use russh::{
+    Channel, ChannelId, ChannelOpenFailure, Disconnect, MethodKind, MethodSet, Preferred, Pty,
+};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -89,8 +91,9 @@ impl russh::server::Handler for Server {
     async fn channel_open_session(
         &mut self,
         channel: Channel<Msg>,
+        reply: ChannelOpenHandle,
         session: &mut Session,
-    ) -> Result<bool, Self::Error> {
+    ) -> Result<(), Self::Error> {
         let ret = (channel.id(), session.handle());
         if let Some(mut stream) = self.stream.take() {
             let (mut rx, tx) = tokio_pipe::pipe()?;
@@ -146,7 +149,8 @@ impl russh::server::Handler for Server {
                     .await;
             });
 
-            Ok(true)
+            reply.accept().await;
+            Ok(())
         } else {
             _ = ret
                 .1
@@ -157,7 +161,8 @@ impl russh::server::Handler for Server {
                 )
                 .await;
 
-            Ok(false)
+            reply.reject(ChannelOpenFailure::ConnectFailed).await;
+            Ok(())
         }
     }
 

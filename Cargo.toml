@@ -15,31 +15,31 @@ name = "fkm-proxy-server"
 path = "src/server/main.rs"
 
 [dependencies]
-anyhow = "1.0.102"
+anyhow = "1.0.105"
 kanal = "0.1.1"
-thiserror = "2.0.18"
-tokio = { version = "1.52.3", features = ["io-util", "net", "fs", "sync", "signal", "time", "macros", "rt-multi-thread"] }
-tokio-rustls = { version = "0.26.4", features = ["ring", "logging", "tls12"], default-features = false }
-clap = { version = "4.6.1", features = ["derive", "env"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["io-util", "net", "fs", "sync", "signal", "time", "macros", "rt-multi-thread"] }
+tokio-rustls = { version = "0.26.6", features = ["ring", "logging", "tls12"], default-features = false }
+clap = { version = "4.6.10", features = ["derive", "env"] }
 dotenvy = "0.15.7"
-rcgen = "0.14.8"
+rcgen = "0.14.12"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
-serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.150"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 mime_guess = "2.0.5"
 rustls-pemfile = "2.2.0"
-rustls = { version = "0.23.40", default-features = false, features = ["std"] }
+rustls = { version = "0.23.48", default-features = false, features = ["std"] }
 qls-proto-utils = "0.2.0"
-http = "1.4.0"
-chrono = "0.4.44"
-html-escape = "0.2.13"
-quinn = { version = "0.11.9", features = ["rustls"] }
-russh = { version = "0.61.1", default-features = false, features = ["flate2", "ring"] }
-pty-process = { version = "0.5.3", features = ["async"] }
+http = "1.6.0"
+chrono = "0.4.46"
+html-escape = "0.3.1"
+quinn = { version = "0.11.12", features = ["rustls"] }
+russh = { version = "0.66.1", default-features = false, features = ["flate2", "ring"] }
+pty-process = { version = "0.5.4", features = ["async"] }
 tokio-pipe = "0.2.12"
-rand = "0.10.1"
-bytes = "1.11.1"
+rand = "0.10.5"
+bytes = "1.12.2"
 ring = "0.17.14"
 
 [profile.release]

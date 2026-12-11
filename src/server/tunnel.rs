@@ -1,7 +1,7 @@
 use crate::structs::{SharedProxyState, TunnelError, TunnelGetResult, TunnelRequest, TunnelSender};
 use anyhow::{Result, anyhow};
 use fkm_proxy::{
-    get_version, get_version_str,
+    PROTOCOL_VERSION, get_version_str,
     utils::{
         ConnectorPacket, ConnectorPacketType, ConnectorStream, HelloPacket, HelloPacketType,
         http::construct_http_redirect, send_string_to_stream,
@@ -191,7 +191,7 @@ async fn connector_handler(
 
     // im the connector!
     if hello_packet.hp_type == HelloPacketType::Connector {
-        if hello_packet.version != get_version() {
+        if hello_packet.version != PROTOCOL_VERSION {
             tracing::warn!(
                 "Connector({}) for domain {domain} cannot connect because of version mismatch!",
                 stream.get_name()
@@ -211,8 +211,8 @@ async fn connector_handler(
                 &mut stream,
                 &format!(
                     "Version mismatch! Client version: \"{}\", server version: \"{}\".",
-                    get_version_str(&hello_packet.version),
-                    get_version_str(&get_version()),
+                    get_version_str(hello_packet.version),
+                    get_version_str(PROTOCOL_VERSION),
                 ),
             )
             .await;

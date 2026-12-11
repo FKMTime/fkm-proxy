@@ -13,7 +13,7 @@ use tokio::{
 use tokio_rustls::TlsConnector;
 
 use crate::{
-    get_version,
+    PROTOCOL_VERSION,
     utils::{
         ConnectorPacket, ConnectorPacketType, ConnectorStream, HelloPacket, HelloPacketType,
         certs::{FingerprintVerifier, NoCertVerification, SkipQuicServerVerification},
@@ -176,7 +176,7 @@ async fn connector(options: &Options) -> Result<()> {
         redirect_ssl: options.redirect_ssl,
         ssh_enabled: options.ssh_cmd.is_some(),
         tunnel_id: 0,
-        version: get_version(),
+        version: PROTOCOL_VERSION,
     };
 
     stream.write_all(&hello_packet.to_buf()).await?;
@@ -342,7 +342,7 @@ async fn establish_connection(
         redirect_ssl: false,
         ssh_enabled: false,
         tunnel_id,
-        version: get_version(),
+        version: PROTOCOL_VERSION,
     };
     tunnel_stream.write_all(&hello_packet.to_buf()).await?;
     Ok(tunnel_stream)

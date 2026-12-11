@@ -11,37 +11,112 @@ const KEY_PREFIX: &str = "fkm_";
 /// `fkm_` + base64url(32 bytes) without padding.
 const KEY_LEN: usize = KEY_PREFIX.len() + 43;
 const DISPLAY_PREFIX_LEN: usize = 8;
+const MAX_NAME_LEN: usize = 64;
 /// `last_used_at` is written at most this often per key.
 const LAST_USED_RESOLUTION: i64 = 60;
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, clap::ValueEnum,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum Role {
-    Tunnels,
-    Admin,
+/// A permission an API key can hold; see docs/api.md.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+pub enum Scope {
+    #[serde(rename = "tunnels:read")]
+    #[value(name = "tunnels:read")]
+    TunnelsRead,
+    #[serde(rename = "tunnels:write")]
+    #[value(name = "tunnels:write")]
+    TunnelsWrite,
+    #[serde(rename = "tunnels:tokens")]
+    #[value(name = "tunnels:tokens")]
+    TunnelsTokens,
+    #[serde(rename = "stats:read")]
+    #[value(name = "stats:read")]
+    StatsRead,
+    #[serde(rename = "api_keys:manage")]
+    #[value(name = "api_keys:manage")]
+    ApiKeysManage,
+    #[serde(rename = "audit:read")]
+    #[value(name = "audit:read")]
+    AuditRead,
 }
 
-impl Role {
-    fn as_str(self) -> &'static str {
+impl Scope {
+    pub const ALL: [Scope; 6] = [
+        Scope::TunnelsRead,
+        Scope::TunnelsWrite,
+        Scope::TunnelsTokens,
+        Scope::StatsRead,
+        Scope::ApiKeysManage,
+        Scope::AuditRead,
+    ];
+
+    pub fn as_str(self) -> &'static str {
         match self {
-            Role::Admin => "admin",
-            Role::Tunnels => "tunnels",
+            Scope::TunnelsRead => "tunnels:read",
+            Scope::TunnelsWrite => "tunnels:write",
+            Scope::TunnelsTokens => "tunnels:tokens",
+            Scope::StatsRead => "stats:read",
+            Scope::ApiKeysManage => "api_keys:manage",
+            Scope::AuditRead => "audit:read",
         }
     }
 
-    fn parse(s: &str) -> Option<Self> {
-        match s {
-            "admin" => Some(Role::Admin),
-            "tunnels" => Some(Role::Tunnels),
-            _ => None,
-        }
+    fn bit(self) -> u8 {
+        1 << (self as u8)
+    }
+}
+
+/// A set of scopes; serialized as a list of scope strings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Scopes(u8);
+
+impl Scopes {
+    pub fn all() -> Self {
+        Scope::ALL.into_iter().collect()
     }
 
-    /// `admin` can do everything `tunnels` can.
-    pub fn allows(self, required: Role) -> bool {
-        self >= required
+    pub fn contains(self, scope: Scope) -> bool {
+        self.0 & scope.bit() != 0
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn is_subset_of(self, other: Scopes) -> bool {
+        self.0 & !other.0 == 0
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = Scope> {
+        Scope::ALL.into_iter().filter(move |s| self.contains(*s))
+    }
+
+    /// Stored as a comma-separated list.
+    fn to_db(self) -> String {
+        self.iter().map(Scope::as_str).collect::<Vec<_>>().join(",")
+    }
+
+    fn from_db(text: &str) -> Option<Self> {
+        text.split(',')
+            .filter(|s| !s.is_empty())
+            .map(|s| Scope::ALL.into_iter().find(|scope| scope.as_str() == s))
+            .collect()
+    }
+}
+
+impl FromIterator<Scope> for Scopes {
+    fn from_iter<I: IntoIterator<Item = Scope>>(iter: I) -> Self {
+        Scopes(iter.into_iter().fold(0, |acc, s| acc | s.bit()))
+    }
+}
+
+impl Serialize for Scopes {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(self.iter())
+    }
+}
+
+impl<'de> Deserialize<'de> for Scopes {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(Vec::<Scope>::deserialize(d)?.into_iter().collect())
     }
 }
 
@@ -49,11 +124,19 @@ impl Role {
 pub struct ApiKey {
     pub id: String,
     pub name: String,
-    pub role: Role,
+    pub scopes: Scopes,
     pub prefix: String,
     pub created_at: DateTime<Utc>,
     pub created_by: String,
     pub last_used_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+/// What a caller chooses when creating a key.
+#[derive(Debug, Clone, Deserialize)]
+pub struct NewKey {
+    pub name: String,
+    pub scopes: Scopes,
     pub expires_at: Option<DateTime<Utc>>,
 }
 
@@ -70,18 +153,18 @@ fn looks_like_key(key: &str) -> bool {
     key.len() == KEY_LEN && key.starts_with(KEY_PREFIX)
 }
 
-const COLUMNS: &str = "id, name, role, prefix, created_at, created_by, last_used_at, expires_at";
+const COLUMNS: &str = "id, name, scopes, prefix, created_at, created_by, last_used_at, expires_at";
 
 fn read_key(row: &rusqlite::Row) -> rusqlite::Result<ApiKey> {
-    let role: String = row.get(2)?;
+    let scopes: String = row.get(2)?;
     Ok(ApiKey {
         id: row.get(0)?,
         name: row.get(1)?,
-        role: Role::parse(&role).ok_or_else(|| {
+        scopes: Scopes::from_db(&scopes).ok_or_else(|| {
             rusqlite::Error::FromSqlConversionFailure(
                 2,
                 rusqlite::types::Type::Text,
-                format!("unknown role {role:?}").into(),
+                format!("unknown scope in {scopes:?}").into(),
             )
         })?,
         prefix: row.get(3)?,
@@ -92,24 +175,33 @@ fn read_key(row: &rusqlite::Row) -> rusqlite::Result<ApiKey> {
     })
 }
 
+impl NewKey {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.is_empty() || self.name.chars().count() > MAX_NAME_LEN {
+            return Err(format!("API key name must be 1-{MAX_NAME_LEN} characters"));
+        }
+        if self.scopes.is_empty() {
+            return Err("scopes must not be empty".into());
+        }
+        if self.expires_at.is_some_and(|t| t <= Utc::now()) {
+            return Err("expires_at must be in the future".into());
+        }
+        Ok(())
+    }
+}
+
 /// Creates a key and returns it with the secret, which is never stored.
-pub async fn create(
-    db: &Db,
-    name: &str,
-    role: Role,
-    expires_at: Option<DateTime<Utc>>,
-    created_by: &str,
-) -> Result<(ApiKey, String), DbError> {
+pub async fn create(db: &Db, new: NewKey, created_by: &str) -> Result<(ApiKey, String), DbError> {
     let secret = generate_key();
     let key = ApiKey {
         id: hex(&rand::random::<[u8; 16]>()),
-        name: name.to_owned(),
-        role,
+        name: new.name,
+        scopes: new.scopes,
         prefix: secret[..DISPLAY_PREFIX_LEN].to_owned(),
         created_at: db::to_datetime(db::now()),
         created_by: created_by.to_owned(),
         last_used_at: None,
-        expires_at,
+        expires_at: new.expires_at,
     };
     let (row, hash) = (key.clone(), hash_key(&secret));
     db.call(move |conn| {
@@ -118,7 +210,7 @@ pub async fn create(
             params![
                 row.id,
                 row.name,
-                row.role.as_str(),
+                row.scopes.to_db(),
                 row.prefix,
                 row.created_at.timestamp(),
                 row.created_by,
@@ -139,6 +231,19 @@ pub async fn list(db: &Db) -> Result<Vec<ApiKey>, DbError> {
         ))?
         .query_map([], read_key)?
         .collect()
+    })
+    .await
+}
+
+pub async fn get(db: &Db, id: &str) -> Result<Option<ApiKey>, DbError> {
+    let id = id.to_owned();
+    db.call(move |conn| {
+        conn.query_row(
+            &format!("SELECT {COLUMNS} FROM api_keys WHERE id = ?1"),
+            [id],
+            read_key,
+        )
+        .optional()
     })
     .await
 }
@@ -190,7 +295,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     #[test]
@@ -213,25 +318,43 @@ mod tests {
         );
     }
 
+    pub fn new_key(name: &str, scopes: &[Scope]) -> NewKey {
+        NewKey {
+            name: name.into(),
+            scopes: scopes.iter().copied().collect(),
+            expires_at: None,
+        }
+    }
+
     #[test]
-    fn role_ordering() {
-        assert!(Role::Admin.allows(Role::Tunnels));
-        assert!(Role::Admin.allows(Role::Admin));
-        assert!(Role::Tunnels.allows(Role::Tunnels));
-        assert!(!Role::Tunnels.allows(Role::Admin));
+    fn scope_sets() {
+        let read: Scopes = [Scope::TunnelsRead, Scope::StatsRead].into_iter().collect();
+        assert!(read.is_subset_of(Scopes::all()));
+        assert!(!Scopes::all().is_subset_of(read));
+        assert!(Scopes::default().is_empty());
+        assert_eq!(read.to_db(), "tunnels:read,stats:read");
+        assert_eq!(Scopes::from_db(&read.to_db()), Some(read));
+        assert_eq!(Scopes::from_db(""), Some(Scopes::default()));
+        assert_eq!(Scopes::from_db("tunnels:read,root"), None);
+        assert_eq!(
+            serde_json::to_value(read).unwrap(),
+            serde_json::json!(["tunnels:read", "stats:read"])
+        );
+        assert!(serde_json::from_str::<Scopes>(r#"["admin"]"#).is_err());
     }
 
     #[tokio::test]
     async fn create_authenticate_delete() {
         let db = Db::open_in_memory().unwrap();
-        let (key, secret) = create(&db, "ci", Role::Tunnels, None, "cli").await.unwrap();
+        let (key, secret) = create(&db, new_key("ci", &[Scope::TunnelsRead]), "cli")
+            .await
+            .unwrap();
         assert_eq!(key.prefix, &secret[..8]);
 
         let found = authenticate(&db, &secret).await.unwrap().unwrap();
-        assert_eq!(
-            (found.id.as_str(), found.role),
-            (key.id.as_str(), Role::Tunnels)
-        );
+        assert_eq!(found.id, key.id);
+        assert_eq!(found.scopes, [Scope::TunnelsRead].into_iter().collect());
+        assert_eq!(get(&db, &key.id).await.unwrap().unwrap().name, "ci");
         let listed = list(&db).await.unwrap();
         assert!(listed[0].last_used_at.is_some());
 
@@ -247,9 +370,9 @@ mod tests {
     async fn expired_key_is_rejected() {
         let db = Db::open_in_memory().unwrap();
         let past = Utc::now() - chrono::Duration::minutes(1);
-        let (_, secret) = create(&db, "old", Role::Admin, Some(past), "cli")
-            .await
-            .unwrap();
+        let mut new = new_key("old", &Scope::ALL);
+        new.expires_at = Some(past);
+        let (_, secret) = create(&db, new, "cli").await.unwrap();
         assert!(authenticate(&db, &secret).await.unwrap().is_none());
     }
 }

@@ -19,7 +19,7 @@ Every `/api/v1` route except `GET /api/v1/health` needs one of:
    The server verifies the RS256 signature against
    `https://<CF_ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs`, the `aud` claim
    against `CF_ACCESS_AUD`, `exp`/`nbf`, and `iss == https://<CF_ACCESS_TEAM_DOMAIN>`.
-   An Access session is treated as role `admin`.
+   An Access session has every scope.
    - State-changing requests (`POST`, `PATCH`, `DELETE`) authenticated by the
      **cookie** must also send `X-Requested-With: fkm-panel` (CSRF guard: a
      cross-site form or `fetch` cannot add it without a CORS preflight, and the
@@ -30,14 +30,26 @@ Every `/api/v1` route except `GET /api/v1/health` needs one of:
      cookie counts as cookie-authenticated.
 
 If both are present, the API key wins. Missing/invalid auth → `401`.
-Insufficient role → `403`.
+Missing scope → `403`.
 
-### Roles
+### Scopes
 
-| Role      | Can do |
-|-----------|--------|
-| `admin`   | everything, including API key management and the audit log |
-| `tunnels` | tunnels (list, create, update, delete, rotate token, disconnect) and all stats |
+Each API key holds a non-empty set of scopes, chosen when it is created:
+
+| Scope | Allows |
+|---|---|
+| `tunnels:read` | `GET /tunnels`, `GET /tunnels/{name}` |
+| `tunnels:write` | `POST /tunnels` (returns the new token), `PATCH`/`DELETE /tunnels/{name}`, `POST /tunnels/{name}/disconnect` |
+| `tunnels:tokens` | `GET /tunnels/{name}/token`, `POST /tunnels/{name}/rotate-token` |
+| `stats:read` | `GET /stats`, `GET /tunnels/{name}/stats` |
+| `api_keys:manage` | `GET`/`POST /api-keys`, `DELETE /api-keys/{id}` |
+| `audit:read` | `GET /audit-log` |
+
+`/health` needs no auth; `/me` and `/server` need any valid identity.
+
+**Escalation guard.** With `api_keys:manage`, a key can only create keys whose
+scopes are a subset of its own, and can only revoke such keys; otherwise `403`.
+An empty or unknown scope list is `400`.
 
 ## Errors
 
@@ -101,7 +113,7 @@ characters.
 {
   "id": "6f1c…",
   "name": "fkmtime-backend",
-  "role": "tunnels",
+  "scopes": ["tunnels:read", "stats:read"],
   "prefix": "fkm_Ab12",
   "created_at": "…",
   "created_by": "someone@example.com",
@@ -127,45 +139,45 @@ continuous.
 
 ### Meta
 
-| Method | Path | Role | Response |
+| Method | Path | Scope | Response |
 |---|---|---|---|
 | GET | `/health` | none | `{ "ok": true, "version": "0.4.0" }` |
-| GET | `/me` | any | `{ "auth": "access" \| "api_key", "identity": "<email or key name>", "role": "admin" \| "tunnels" }` |
+| GET | `/me` | any | `{ "auth": "access" \| "api_key", "identity": "<email or key name>", "scopes": [Scope] }` |
 | GET | `/server` | any | `{ "domain": "fkmtime.com", "panel_domain": "panel.fkmtime.com", "connector_port": 6969, "ssh_port": 2020, "http_port": 80, "https_port": 443, "version": "0.4.0", "started_at": "…" }` |
 
 `ssh_port` is `null` when SSH is disabled.
 
 ### Tunnels
 
-| Method | Path | Role | Body | Response |
+| Method | Path | Scope | Body | Response |
 |---|---|---|---|---|
-| GET | `/tunnels` | tunnels | | `{ "tunnels": [Tunnel] }` sorted by name |
-| POST | `/tunnels` | tunnels | `{ "name": "wls", "description"?: "…" }` | `201 { "tunnel": Tunnel, "token": "<decimal u128>" }` |
-| GET | `/tunnels/{name}` | tunnels | | `{ "tunnel": Tunnel }` |
-| PATCH | `/tunnels/{name}` | tunnels | `{ "description": "…" }` | `{ "tunnel": Tunnel }` |
-| DELETE | `/tunnels/{name}` | tunnels | | `204`; disconnects a live connector |
-| GET | `/tunnels/{name}/token` | tunnels | | `{ "token": "<decimal u128>" }` |
-| POST | `/tunnels/{name}/rotate-token` | tunnels | | `{ "token": "…" }`; old token stops working, live connector is disconnected |
-| POST | `/tunnels/{name}/disconnect` | tunnels | | `204`; the connector may reconnect |
-| GET | `/tunnels/{name}/stats?range=24h\|7d\|30d` | tunnels | | `{ "range": "24h", "bucket_seconds": 300, "series": [Point], "totals": { "bytes_in", "bytes_out", "requests" } }` |
+| GET | `/tunnels` | `tunnels:read` | | `{ "tunnels": [Tunnel] }` sorted by name |
+| POST | `/tunnels` | `tunnels:write` | `{ "name": "wls", "description"?: "…" }` | `201 { "tunnel": Tunnel, "token": "<decimal u128>" }` |
+| GET | `/tunnels/{name}` | `tunnels:read` | | `{ "tunnel": Tunnel }` |
+| PATCH | `/tunnels/{name}` | `tunnels:write` | `{ "description": "…" }` | `{ "tunnel": Tunnel }` |
+| DELETE | `/tunnels/{name}` | `tunnels:write` | | `204`; disconnects a live connector |
+| GET | `/tunnels/{name}/token` | `tunnels:tokens` | | `{ "token": "<decimal u128>" }` |
+| POST | `/tunnels/{name}/rotate-token` | `tunnels:tokens` | | `{ "token": "…" }`; old token stops working, live connector is disconnected |
+| POST | `/tunnels/{name}/disconnect` | `tunnels:write` | | `204`; the connector may reconnect |
+| GET | `/tunnels/{name}/stats?range=24h\|7d\|30d` | `stats:read` | | `{ "range": "24h", "bucket_seconds": 300, "series": [Point], "totals": { "bytes_in", "bytes_out", "requests" } }` |
 
 `totals` in a stats response cover the requested range only.
 
 ### Overview stats
 
-| Method | Path | Role | Response |
+| Method | Path | Scope | Response |
 |---|---|---|---|
-| GET | `/stats?range=24h\|7d\|30d` | tunnels | `{ "range", "bucket_seconds", "series": [Point], "totals": {…}, "tunnels_total": 3, "connectors_online": 1, "rate": { "bytes_in", "bytes_out" }, "top_tunnels": [{ "name", "bytes_in", "bytes_out", "requests" }] }` (top 10 by bytes in+out over the range; `rate` is the sum of the tunnels' live rates) |
+| GET | `/stats?range=24h\|7d\|30d` | `stats:read` | `{ "range", "bucket_seconds", "series": [Point], "totals": {…}, "tunnels_total": 3, "connectors_online": 1, "rate": { "bytes_in", "bytes_out" }, "top_tunnels": [{ "name", "bytes_in", "bytes_out", "requests" }] }` (top 10 by bytes in+out over the range; `rate` is the sum of the tunnels' live rates) |
 
-### API keys (admin)
+### API keys (`api_keys:manage`)
 
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `/api-keys` | | `{ "api_keys": [ApiKey] }` |
-| POST | `/api-keys` | `{ "name": "…", "role": "admin" \| "tunnels", "expires_at"?: "…" }` | `201 { "api_key": ApiKey, "key": "fkm_…" }` (the only time the key is shown) |
+| POST | `/api-keys` | `{ "name": "…", "scopes": [Scope], "expires_at"?: "…" }` | `201 { "api_key": ApiKey, "key": "fkm_…" }` (the only time the key is shown) |
 | DELETE | `/api-keys/{id}` | | `204` |
 
-### Audit log (admin)
+### Audit log (`audit:read`)
 
 | Method | Path | Response |
 |---|---|---|

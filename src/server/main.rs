@@ -1,6 +1,6 @@
 use crate::{
     access::AccessVerifier,
-    api_keys::Role,
+    api_keys::{NewKey, Scope, Scopes},
     db::Db,
     state::{AppState, Config},
 };
@@ -55,17 +55,24 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Command {
     /// Create an API key, print it once and exit.
-    CreateApiKey {
-        #[arg(long)]
-        name: String,
+    CreateApiKey(CreateApiKeyArgs),
+}
 
-        #[arg(long, value_enum)]
-        role: Role,
+#[derive(clap::Args, Debug)]
+struct CreateApiKeyArgs {
+    #[arg(long)]
+    name: String,
 
-        /// RFC 3339 timestamp, e.g. 2027-01-01T00:00:00Z.
-        #[arg(long)]
-        expires_at: Option<DateTime<Utc>>,
-    },
+    /// Repeatable, e.g. `--scope tunnels:read --scope stats:read`.
+    #[arg(long = "scope", value_enum, required_unless_present = "all_scopes")]
+    scopes: Vec<Scope>,
+
+    #[arg(long, conflicts_with = "scopes")]
+    all_scopes: bool,
+
+    /// RFC 3339 timestamp, e.g. 2027-01-01T00:00:00Z.
+    #[arg(long)]
+    expires_at: Option<DateTime<Utc>>,
 }
 
 #[derive(clap::Args, Debug)]
@@ -126,27 +133,31 @@ async fn main() -> Result<()> {
     let db = Db::open(&cli.config_path.join(db::DB_FILE))?;
 
     match cli.command {
-        Some(Command::CreateApiKey {
-            name,
-            role,
-            expires_at,
-        }) => create_api_key(&db, &name, role, expires_at).await,
+        Some(Command::CreateApiKey(args)) => create_api_key(&db, args).await,
         None => serve(cli.serve, &cli.config_path, db).await,
     }
 }
 
-async fn create_api_key(
-    db: &Db,
-    name: &str,
-    role: Role,
-    expires_at: Option<DateTime<Utc>>,
-) -> Result<()> {
-    let (key, secret) = api_keys::create(db, name, role, expires_at, "cli").await?;
+async fn create_api_key(db: &Db, args: CreateApiKeyArgs) -> Result<()> {
+    let new = NewKey {
+        name: args.name,
+        scopes: if args.all_scopes {
+            Scopes::all()
+        } else {
+            args.scopes.into_iter().collect()
+        },
+        expires_at: args.expires_at,
+    };
+    new.validate().map_err(anyhow::Error::msg)?;
+    let (key, secret) = api_keys::create(db, new, "cli").await?;
     audit::record(db, "cli", audit::Action::ApiKeyCreate, &key.name, None).await;
     println!("{secret}");
+    let scopes: Vec<_> = key.scopes.iter().map(Scope::as_str).collect();
     eprintln!(
-        "Created API key {:?} ({:?}, id {}). It is shown only once.",
-        key.name, role, key.id
+        "Created API key {:?} ({}, id {}). It is shown only once.",
+        key.name,
+        scopes.join(" "),
+        key.id
     );
     Ok(())
 }

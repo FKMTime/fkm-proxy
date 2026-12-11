@@ -51,9 +51,10 @@ On first start, an existing `domains.json` (pre-0.4) is imported into the databa
 Tunnels, tokens, API keys, stats and the audit log are managed through the panel or the HTTP API on
 `PANEL_DOMAIN`, documented in [docs/api.md](docs/api.md).
 
-To create the first API key, run on the server (it prints the key once):
+Keys are normally created in the panel. For local development, create one from the CLI (it prints the key once;
+`--scope tunnels:read --scope stats:read` picks scopes instead of `--all-scopes`):
 ```bash
-fkm-proxy-server create-api-key --name admin --role admin
+fkm-proxy-server create-api-key --name admin --all-scopes
 ```
 
 ### Dev
@@ -67,7 +68,7 @@ BIND_NONSSL=0.0.0.0:8080 BIND_SSL=0.0.0.0:8443 cargo run --bin fkm-proxy-server 
 
 Create an API key and a tunnel:
 ```bash
-KEY=$(cargo run -q --bin fkm-proxy-server -- create-api-key --name dev --role admin)
+KEY=$(cargo run -q --bin fkm-proxy-server -- create-api-key --name dev --all-scopes)
 curl -sk -X POST https://testlocal.filipton.space:8443/api/v1/tunnels \
   -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
   -d '{"name":"test"}'

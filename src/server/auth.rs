@@ -2,7 +2,7 @@
 
 use crate::{
     api::ApiError,
-    api_keys::{self, Role},
+    api_keys::{self, Scope, Scopes},
     state::AppState,
 };
 use axum::extract::FromRequestParts;
@@ -27,7 +27,7 @@ pub struct Identity {
     pub method: AuthMethod,
     /// Access email, or the API key's name.
     pub name: String,
-    pub role: Role,
+    pub scopes: Scopes,
 }
 
 impl Identity {
@@ -39,11 +39,14 @@ impl Identity {
         }
     }
 
-    pub fn require(&self, role: Role) -> Result<(), ApiError> {
-        if self.role.allows(role) {
+    pub fn require(&self, scope: Scope) -> Result<(), ApiError> {
+        if self.scopes.contains(scope) {
             Ok(())
         } else {
-            Err(ApiError::forbidden("This action needs the admin role"))
+            Err(ApiError::forbidden(format!(
+                "This action needs the {} scope",
+                scope.as_str()
+            )))
         }
     }
 }
@@ -69,7 +72,7 @@ async fn api_key_identity(value: Option<&str>, state: &AppState) -> Result<Ident
     Ok(Identity {
         method: AuthMethod::ApiKey,
         name: key.name,
-        role: key.role,
+        scopes: key.scopes,
     })
 }
 
@@ -107,7 +110,7 @@ async fn access_identity(
     Ok(Identity {
         method: AuthMethod::Access,
         name: email,
-        role: Role::Admin,
+        scopes: Scopes::all(),
     })
 }
 

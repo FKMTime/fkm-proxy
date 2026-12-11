@@ -12,7 +12,8 @@ use thiserror::Error;
 pub const DB_FILE: &str = "fkm-proxy.db";
 
 /// Applied in order; `PRAGMA user_version` holds how many have run.
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE tunnels (
     name              TEXT PRIMARY KEY,
     token             TEXT NOT NULL,
@@ -77,7 +78,17 @@ CREATE TABLE connectors_hour (
     ts                INTEGER PRIMARY KEY,
     connectors_online INTEGER NOT NULL
 );
-"#];
+"#,
+    // API key roles become scopes.
+    r#"
+ALTER TABLE api_keys ADD COLUMN scopes TEXT NOT NULL DEFAULT '';
+UPDATE api_keys SET scopes = CASE role
+    WHEN 'admin' THEN 'tunnels:read,tunnels:write,tunnels:tokens,stats:read,api_keys:manage,audit:read'
+    ELSE 'tunnels:read,tunnels:write,tunnels:tokens,stats:read'
+END;
+ALTER TABLE api_keys DROP COLUMN role;
+"#,
+];
 
 #[derive(Debug, Error)]
 pub enum DbError {
@@ -166,6 +177,43 @@ pub fn parse_token(idx: usize, text: String) -> rusqlite::Result<u128> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn roles_migrate_to_scopes() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        conn.execute_batch(
+            "INSERT INTO api_keys (id, name, role, key_hash, prefix, created_at, created_by)
+             VALUES ('a', 'admin', 'admin', x'01', 'fkm_a', 0, 'x'),
+                    ('t', 'ci', 'tunnels', x'02', 'fkm_t', 0, 'x')",
+        )
+        .unwrap();
+
+        migrate(&mut conn).unwrap();
+        let rows: Vec<(String, String)> = conn
+            .prepare("SELECT id, scopes FROM api_keys ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            [
+                (
+                    "a".into(),
+                    "tunnels:read,tunnels:write,tunnels:tokens,stats:read,api_keys:manage,audit:read"
+                        .into()
+                ),
+                (
+                    "t".into(),
+                    "tunnels:read,tunnels:write,tunnels:tokens,stats:read".into()
+                ),
+            ]
+        );
+        assert!(conn.prepare("SELECT role FROM api_keys").is_err());
+    }
 
     #[test]
     fn migrations_are_idempotent() {

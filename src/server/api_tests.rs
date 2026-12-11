@@ -1,8 +1,8 @@
-//! Handler tests through the full panel router (auth, roles, headers).
+//! Handler tests through the full panel router (auth, scopes, headers).
 
 use crate::{
     access::{self, AccessVerifier},
-    api_keys::{self, Role},
+    api_keys::{self, Scope, tests::new_key},
     db::Db,
     panel,
     state::{AppState, Config},
@@ -26,8 +26,8 @@ fn state(access: Option<AccessVerifier>) -> AppState {
     AppState::new(config, Db::open_in_memory().unwrap(), access)
 }
 
-async fn key(state: &AppState, name: &str, role: Role) -> String {
-    api_keys::create(&state.db, name, role, None, "test")
+async fn key(state: &AppState, name: &str, scopes: &[Scope]) -> String {
+    api_keys::create(&state.db, new_key(name, scopes), "test")
         .await
         .unwrap()
         .1
@@ -117,40 +117,140 @@ async fn auth_required() {
 }
 
 #[tokio::test]
-async fn tunnels_role_cannot_manage_keys() {
+async fn each_endpoint_needs_its_scope() {
+    use Scope::*;
     let state = state(None);
-    let key = key(&state, "ci", Role::Tunnels).await;
-    let app = panel::app(state);
+    let app = panel::app(state.clone());
+    let rows: &[(Method, &str, Option<Value>, Scope)] = &[
+        (Method::GET, "/tunnels", None, TunnelsRead),
+        (Method::GET, "/tunnels/wls", None, TunnelsRead),
+        (
+            Method::POST,
+            "/tunnels",
+            Some(json!({ "name": "new" })),
+            TunnelsWrite,
+        ),
+        (
+            Method::PATCH,
+            "/tunnels/wls",
+            Some(json!({ "description": "x" })),
+            TunnelsWrite,
+        ),
+        (Method::POST, "/tunnels/wls/disconnect", None, TunnelsWrite),
+        (Method::DELETE, "/tunnels/wls", None, TunnelsWrite),
+        (Method::GET, "/tunnels/wls/token", None, TunnelsTokens),
+        (
+            Method::POST,
+            "/tunnels/wls/rotate-token",
+            None,
+            TunnelsTokens,
+        ),
+        (Method::GET, "/stats", None, StatsRead),
+        (Method::GET, "/tunnels/wls/stats", None, StatsRead),
+        (Method::GET, "/api-keys", None, ApiKeysManage),
+        (
+            Method::POST,
+            "/api-keys",
+            Some(json!({ "name": "x", "scopes": ["api_keys:manage"] })),
+            ApiKeysManage,
+        ),
+        (Method::DELETE, "/api-keys/{id}", None, ApiKeysManage),
+        (Method::GET, "/audit-log", None, AuditRead),
+    ];
 
-    let (status, _, body) = req(Method::GET, "/api/v1/me").bearer(&key).send(&app).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        body,
-        json!({ "auth": "api_key", "identity": "ci", "role": "tunnels" })
-    );
+    for (method, path, body, scope) in rows {
+        _ = state.create_tunnel("wls", "").await;
+        let target = new_key("target", &[ApiKeysManage]);
+        let (target, _) = api_keys::create(&state.db, target, "test").await.unwrap();
+        let path = format!("/api/v1{}", path.replace("{id}", &target.id));
+        let others: Vec<_> = Scope::ALL.into_iter().filter(|s| s != scope).collect();
 
-    for r in [
-        req(Method::GET, "/api/v1/api-keys"),
-        req(Method::POST, "/api/v1/api-keys").json(json!({ "name": "x", "role": "admin" })),
-        req(Method::GET, "/api/v1/audit-log"),
-    ] {
-        let (status, _, body) = r.bearer(&key).send(&app).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert_eq!(body["error"]["code"], "forbidden");
+        for (scopes, allowed) in [(vec![*scope], true), (others, false)] {
+            let key = key(&state, "k", &scopes).await;
+            let mut r = req(method.clone(), &path).bearer(&key);
+            if let Some(body) = body {
+                r = r.json(body.clone());
+            }
+            let (status, _, body) = r.send(&app).await;
+            if allowed {
+                assert!(
+                    status.is_success(),
+                    "{method} {path} with {scope:?}: {status} {body}"
+                );
+            } else {
+                assert_eq!(
+                    status,
+                    StatusCode::FORBIDDEN,
+                    "{method} {path} without {scope:?}"
+                );
+                assert_eq!(body["error"]["code"], "forbidden");
+            }
+        }
     }
 
-    let (status, _, body) = req(Method::GET, "/api/v1/tunnels")
-        .bearer(&key)
-        .send(&app)
-        .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, json!({ "tunnels": [] }));
+    // Meta routes need only a valid key.
+    let key = key(&state, "ci", &[AuditRead]).await;
+    for path in ["/api/v1/me", "/api/v1/server"] {
+        let (status, _, _) = req(Method::GET, path).bearer(&key).send(&app).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+    }
+    let (_, _, body) = req(Method::GET, "/api/v1/me").bearer(&key).send(&app).await;
+    assert_eq!(
+        body,
+        json!({ "auth": "api_key", "identity": "ci", "scopes": ["audit:read"] })
+    );
+}
+
+#[tokio::test]
+async fn keys_cannot_grant_or_revoke_beyond_their_own() {
+    use Scope::*;
+    let state = state(None);
+    let app = panel::app(state.clone());
+    let manager = key(&state, "manager", &[ApiKeysManage, TunnelsRead]).await;
+    let create = |body: Value| {
+        req(Method::POST, "/api/v1/api-keys")
+            .bearer(&manager)
+            .json(body)
+    };
+
+    for (body, status) in [
+        (
+            json!({ "name": "a", "scopes": ["tunnels:read"] }),
+            StatusCode::CREATED,
+        ),
+        (
+            json!({ "name": "b", "scopes": ["tunnels:write"] }),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            json!({ "name": "c", "scopes": [] }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "name": "d", "scopes": ["admin"] }),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let (s, _, b) = create(body.clone()).send(&app).await;
+        assert_eq!(s, status, "{body} -> {b}");
+    }
+
+    let wider = new_key("wider", &[TunnelsRead, AuditRead]);
+    let (wider, _) = api_keys::create(&state.db, wider, "test").await.unwrap();
+    let narrower = new_key("narrower", &[TunnelsRead]);
+    let (narrower, _) = api_keys::create(&state.db, narrower, "test").await.unwrap();
+    let revoke = |id: &str| req(Method::DELETE, &format!("/api/v1/api-keys/{id}")).bearer(&manager);
+    assert_eq!(revoke(&wider.id).send(&app).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        revoke(&narrower.id).send(&app).await.0,
+        StatusCode::NO_CONTENT
+    );
 }
 
 #[tokio::test]
 async fn create_rotate_delete_flow() {
     let state = state(None);
-    let key = key(&state, "admin", Role::Admin).await;
+    let key = key(&state, "admin", &Scope::ALL).await;
     let app = panel::app(state.clone());
 
     let (status, _, body) = req(Method::POST, "/api/v1/tunnels")
@@ -269,12 +369,12 @@ async fn create_rotate_delete_flow() {
 #[tokio::test]
 async fn api_key_management() {
     let state = state(None);
-    let key = key(&state, "admin", Role::Admin).await;
+    let key = key(&state, "admin", &Scope::ALL).await;
     let app = panel::app(state);
 
     let (status, _, body) = req(Method::POST, "/api/v1/api-keys")
         .bearer(&key)
-        .json(json!({ "name": "backend", "role": "tunnels" }))
+        .json(json!({ "name": "backend", "scopes": ["tunnels:read", "stats:read"] }))
         .send(&app)
         .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -291,7 +391,7 @@ async fn api_key_management() {
 
     let (status, _, _) = req(Method::POST, "/api/v1/api-keys")
         .bearer(&key)
-        .json(json!({ "name": "x", "role": "root" }))
+        .json(json!({ "name": "x", "scopes": ["root"] }))
         .send(&app)
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -321,7 +421,11 @@ async fn access_cookie_mutations_need_csrf_header() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body,
-        json!({ "auth": "access", "identity": "me@example.com", "role": "admin" })
+        json!({
+            "auth": "access",
+            "identity": "me@example.com",
+            "scopes": Scope::ALL.map(Scope::as_str),
+        })
     );
 
     // Cloudflare also sets the assertion header on browser requests.
@@ -387,7 +491,7 @@ async fn panel_responses_have_security_headers() {
 #[tokio::test]
 async fn oversized_body_is_rejected() {
     let state = state(None);
-    let key = key(&state, "admin", Role::Admin).await;
+    let key = key(&state, "admin", &Scope::ALL).await;
     let app = panel::app(state);
     let (status, _, _) = req(Method::POST, "/api/v1/tunnels")
         .bearer(&key)

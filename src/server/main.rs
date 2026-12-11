@@ -101,8 +101,10 @@ struct ServeArgs {
     #[arg(long, env = "PANEL_DOMAIN")]
     panel_domain: Option<String>,
 
-    /// Milliseconds a connector has to open a requested tunnel.
-    #[arg(short, long, default_value_t = 2500, env = "TUNNEL_TIMEOUT")]
+    /// Milliseconds a connector has to open a requested tunnel. Over TCP that
+    /// is a new TCP + TLS handshake through the venue uplink, which takes
+    /// seconds when the uplink is busy.
+    #[arg(short, long, default_value_t = 10_000, env = "TUNNEL_TIMEOUT")]
     tunnel_timeout: u64,
 
     #[arg(long)]

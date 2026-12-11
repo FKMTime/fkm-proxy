@@ -36,7 +36,7 @@ All options can be passed as flags or environment variables (a `.env` file is re
 | `DISPLAY_NONSSL_PORT` / `DISPLAY_SSL_PORT` | bind ports | Ports shown to clients and used in redirects (when behind another proxy) |
 | `BIND_CONNECTOR` | `0.0.0.0:6969` | Client (connector) listener, TCP and QUIC |
 | `BIND_SSH` | `127.0.0.1:2222` | SSH listener |
-| `TUNNEL_TIMEOUT` | `2500` | Milliseconds a client has to open a requested tunnel |
+| `TUNNEL_TIMEOUT` | `10000` | Milliseconds a client has to open a requested tunnel |
 | `CF_ACCESS_TEAM_DOMAIN` | | Cloudflare Access team domain (e.g. `myteam.cloudflareaccess.com`) for panel logins |
 | `CF_ACCESS_AUD` | | Audience tag of the Cloudflare Access application |
 | `RUST_LOG` | `info` | Log filter, e.g. `debug` or `fkm_proxy_server=debug` |

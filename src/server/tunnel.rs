@@ -195,8 +195,13 @@ async fn connector_handler(
     transport: Transport,
 ) {
     let mut buf = [0u8; HelloPacket::buf_size()];
-    if let Err(e) = stream.read_exact(&mut buf).await {
-        return tracing::debug!("No hello from {peer}: {e}");
+    match timeout(HANDSHAKE_TIMEOUT, stream.read_exact(&mut buf)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => return tracing::debug!("No hello from {peer}: {e}"),
+        Err(_) => {
+            stream.shutdown().await;
+            return tracing::debug!("No hello from {peer} within {HANDSHAKE_TIMEOUT:?}");
+        }
     }
     let hello = HelloPacket::from_buf(&buf);
 

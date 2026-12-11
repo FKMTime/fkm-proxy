@@ -102,6 +102,20 @@ impl AppState {
         ssl: bool,
         ssh: bool,
     ) -> Result<ConnectorStream, OpenTunnelError> {
+        let deadline = tokio::time::Instant::now() + self.config.tunnel_timeout;
+        self.open_tunnel_until(sender, ssl, ssh, deadline).await
+    }
+
+    /// Like [`Self::open_tunnel`], with an explicit deadline. Returns
+    /// [`OpenTunnelError::ConnectorGone`] as soon as the connector's loop ends:
+    /// a request it took with it would otherwise wait out the whole timeout.
+    pub async fn open_tunnel_until(
+        &self,
+        sender: &TunnelSender,
+        ssl: bool,
+        ssh: bool,
+        deadline: tokio::time::Instant,
+    ) -> Result<ConnectorStream, OpenTunnelError> {
         let tunnel_id: u128 = rand::random();
         let (tx, rx) = oneshot::channel();
         self.pending().insert(tunnel_id, tx);
@@ -116,12 +130,15 @@ impl AppState {
             return Err(OpenTunnelError::ConnectorGone);
         }
 
-        match tokio::time::timeout(self.config.tunnel_timeout, rx).await {
-            Ok(Ok(stream)) => Ok(stream),
-            _ => {
-                self.pending().remove(&tunnel_id);
-                Err(OpenTunnelError::Timeout(tunnel_id))
-            }
+        let res = tokio::select! {
+            biased;
+            stream = rx => stream.map_err(|_| OpenTunnelError::Timeout(tunnel_id)),
+            _ = sender.closed() => Err(OpenTunnelError::ConnectorGone),
+            _ = tokio::time::sleep_until(deadline) => Err(OpenTunnelError::Timeout(tunnel_id)),
+        };
+        if res.is_err() {
+            self.pending().remove(&tunnel_id);
         }
+        res
     }
 }

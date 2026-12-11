@@ -3,7 +3,7 @@
 use crate::{
     panel,
     routes::{ConnectorInfo, Transport, TunnelRequest, TunnelSender},
-    state::AppState,
+    state::{AppState, OpenTunnelError},
     stats::{Counters, CountingStream, Side},
 };
 use anyhow::{Context, Result};
@@ -432,6 +432,7 @@ async fn visitor_listener(addr: SocketAddr, ssl: bool, visitors: Arc<Visitors>) 
 
 /// A tunnel a visitor can be proxied to.
 struct Target {
+    host: String,
     sender: TunnelSender,
     counters: Arc<Counters>,
     own_ssl: bool,
@@ -458,6 +459,7 @@ fn find_target(state: &AppState, host: &str) -> Result<Target, Miss> {
     let route = routes.get(name).ok_or(Miss::UnknownTunnel)?;
     let connector = route.connector.as_ref().ok_or(Miss::Offline)?;
     Ok(Target {
+        host: host.to_owned(),
         sender: connector.sender.clone(),
         counters: route.counters.clone(),
         own_ssl: connector.info.own_ssl,
@@ -524,7 +526,22 @@ async fn proxy<S>(mut stream: S, target: Target, state: &AppState, ssl: bool) ->
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let mut tunnel = match state.open_tunnel(&target.sender, ssl, false).await {
+    let deadline = Instant::now() + state.config.tunnel_timeout;
+    let mut sender = target.sender.clone();
+    let opened = loop {
+        match state.open_tunnel_until(&sender, ssl, false, deadline).await {
+            Err(OpenTunnelError::ConnectorGone) => {
+                // The connector dropped with our request; its client usually
+                // redials within a second, so wait for that and retry.
+                match replacement(state, &target.host, &sender, deadline).await {
+                    Some(next) => sender = next,
+                    None => break Err(OpenTunnelError::ConnectorGone),
+                }
+            }
+            res => break res,
+        }
+    };
+    let mut tunnel = match opened {
         Ok(tunnel) => tunnel,
         Err(e) => {
             tracing::warn!("Opening tunnel failed: {e}");
@@ -539,6 +556,26 @@ where
     tunnel.shutdown().await;
     _ = visitor.shutdown().await;
     Ok(())
+}
+
+/// Waits until `host` has a connector other than `old`.
+async fn replacement(
+    state: &AppState,
+    host: &str,
+    old: &TunnelSender,
+    deadline: Instant,
+) -> Option<TunnelSender> {
+    loop {
+        if let Ok(t) = find_target(state, host)
+            && !t.sender.same_channel(old)
+        {
+            return Some(t.sender);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 async fn error_page<S>(stream: &mut S, message: &str)

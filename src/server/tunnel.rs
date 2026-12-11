@@ -337,7 +337,8 @@ where
 {
     let mut pinger = tokio::time::interval(PING_INTERVAL);
     pinger.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut ping_sent_at: Option<Instant> = None;
+    // Set when a ping goes unanswered; cleared by any pong.
+    let mut pong_deadline: Option<Instant> = None;
 
     loop {
         tokio::select! {
@@ -365,24 +366,31 @@ where
                 None => return Ok(LoopEnd::Closed("tunnel removed".into())),
             },
             byte = stream.read_u8() => match byte {
-                Ok(PONG) => ping_sent_at = None,
+                Ok(PONG) => pong_deadline = None,
                 Ok(other) => return Err(LoopError::UnexpectedByte(other)),
                 Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(LoopEnd::PeerClosed),
                 Err(e) => return Err(e.into()),
             },
-            _ = pinger.tick() => {
-                if ping_sent_at.is_some_and(|at| at.elapsed() >= PONG_TIMEOUT) {
-                    return Err(LoopError::PongTimeout);
-                }
+            _ = tokio::time::sleep_until(pong_deadline.unwrap_or_else(far_future)), if pong_deadline.is_some() => {
+                return Err(LoopError::PongTimeout);
+            }
+            sent = pinger.tick() => {
                 let packet = ConnectorPacket {
                     packet_type: ConnectorPacketType::Ping,
                     ..Default::default()
                 };
                 write_with_timeout(stream, &packet.to_buf()).await?;
-                ping_sent_at.get_or_insert_with(Instant::now);
+                // From the tick, not from when the write finished: a check at
+                // the next tick against the later instant came out a hair short
+                // and let a dead connector live for a third interval.
+                pong_deadline.get_or_insert(sent + PONG_TIMEOUT);
             }
         }
     }
+}
+
+fn far_future() -> Instant {
+    Instant::now() + Duration::from_secs(86400 * 365)
 }
 
 async fn write_with_timeout<S>(stream: &mut S, buf: &[u8]) -> Result<(), LoopError>
@@ -561,21 +569,78 @@ mod tests {
 
     const PACKET: usize = ConnectorPacket::buf_size();
 
+    /// Delays every write by 5 ms.
+    struct SlowWrites {
+        inner: tokio::io::DuplexStream,
+        delay: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+    }
+
+    impl AsyncRead for SlowWrites {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+        }
+    }
+
+    impl AsyncWrite for SlowWrites {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            let delay = self
+                .delay
+                .get_or_insert_with(|| Box::pin(tokio::time::sleep(Duration::from_millis(5))));
+            std::task::ready!(delay.as_mut().poll(cx));
+            self.delay = None;
+            std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+        }
+
+        fn poll_flush(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+        }
+
+        fn poll_shutdown(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn missing_pong_drops_connector_within_20s() {
-        let (mut server, mut client) = tokio::io::duplex(1024);
+        let (server, mut client) = tokio::io::duplex(1024);
+        // Each ping write finishes a little after its tick, as on a real socket.
+        let mut server = SlowWrites {
+            inner: server,
+            delay: None,
+        };
         let (_tx, rx) = mpsc::unbounded_channel();
-        let started = Instant::now();
+        let (pong_tx, pong_rx) = tokio::sync::oneshot::channel();
 
         let client_task = tokio::spawn(async move {
-            // Read pings, never answer.
+            // Answer the first ping, then go silent (the link died).
             let mut buf = [0; PACKET];
+            client.read_exact(&mut buf).await.unwrap();
+            client.write_u8(PONG).await.unwrap();
+            pong_tx.send(Instant::now()).unwrap();
             while client.read_exact(&mut buf).await.is_ok() {}
         });
 
         let res = connector_loop(&mut server, rx).await;
         assert!(matches!(res, Err(LoopError::PongTimeout)), "{res:?}");
-        assert!(started.elapsed() <= Duration::from_secs(20));
+        let silent_for = pong_rx.await.unwrap().elapsed();
+        assert!(
+            silent_for <= Duration::from_secs(20) + Duration::from_millis(100),
+            "dropped {silent_for:?} after the last pong"
+        );
         drop(server);
         client_task.await.unwrap();
     }

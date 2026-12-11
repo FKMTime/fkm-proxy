@@ -1,0 +1,172 @@
+# fkm-proxy management API (v1)
+
+The proxy server serves the management panel and this API on `PANEL_DOMAIN`
+(production: `panel.fkmtime.com`). The panel (SvelteKit SPA) is a client of this
+same API; there is no separate private API.
+
+Base path: `/api/v1`. All bodies are JSON (`Content-Type: application/json`).
+Timestamps are RFC 3339 strings in UTC. Byte counts are integers.
+
+## Authentication
+
+Every `/api/v1` route except `GET /api/v1/health` needs one of:
+
+1. **API key**: `Authorization: Bearer fkm_<43 chars base64url>`.
+   Keys are created in the panel or through the API, shown once, and stored
+   server-side only as a SHA-256 hash.
+2. **Cloudflare Access session** (the panel in a browser): a Cloudflare Access
+   JWT in the `Cf-Access-Jwt-Assertion` header or the `CF_Authorization` cookie.
+   The server verifies the RS256 signature against
+   `https://<CF_ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs`, the `aud` claim
+   against `CF_ACCESS_AUD`, `exp`/`nbf`, and `iss == https://<CF_ACCESS_TEAM_DOMAIN>`.
+   An Access session is treated as role `admin`.
+   - State-changing requests (`POST`, `PATCH`, `DELETE`) authenticated by the
+     **cookie** must also send `X-Requested-With: fkm-panel` (CSRF guard: a
+     cross-site form or `fetch` cannot add it without a CORS preflight, and the
+     API sends no CORS headers).
+
+If both are present, the API key wins. Missing/invalid auth → `401`.
+Insufficient role → `403`.
+
+### Roles
+
+| Role      | Can do |
+|-----------|--------|
+| `admin`   | everything, including API key management and the audit log |
+| `tunnels` | tunnels (list, create, update, delete, rotate token, disconnect) and all stats |
+
+## Errors
+
+Non-2xx responses have this body:
+
+```json
+{ "error": { "code": "tunnel_exists", "message": "Tunnel \"wls\" already exists" } }
+```
+
+Codes: `bad_request`, `invalid_name`, `reserved_name`, `unauthorized`,
+`forbidden`, `not_found`, `tunnel_exists`, `internal`.
+
+## Objects
+
+### Tunnel
+
+```json
+{
+  "name": "wls",
+  "domain": "wls.fkmtime.com",
+  "description": "Warsaw competition",
+  "created_at": "2026-12-11T10:00:00Z",
+  "last_connected_at": "2026-12-07T23:10:00Z",
+  "online": true,
+  "connector": {
+    "remote_addr": "185.247.137.171:48731",
+    "transport": "tcp",
+    "version": "0.3.0",
+    "connected_at": "2026-12-11T09:00:00Z",
+    "own_ssl": false,
+    "redirect_ssl": true,
+    "ssh_enabled": false
+  },
+  "totals": { "bytes_in": 123, "bytes_out": 456, "requests": 7 }
+}
+```
+
+- `name`: the subdomain label, the tunnel's id in URLs. Must match
+  `^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`. The panel's own label is reserved.
+- `domain` is always `<name>.<DOMAIN>`.
+- `connector` is `null` when offline. `transport` is `tcp` or `quic`.
+- `last_connected_at` is `null` if it never connected.
+- `totals` count since the tunnel was created: `bytes_in` = bytes from visitors
+  to the connector, `bytes_out` = bytes from the connector to visitors,
+  `requests` = proxied connections (HTTP/HTTPS connections and SSH sessions).
+- The connector token is **not** part of this object. It is returned only by
+  create, rotate and `GET /tunnels/{name}/token`.
+
+### ApiKey
+
+```json
+{
+  "id": "6f1c…",
+  "name": "fkmtime-backend",
+  "role": "tunnels",
+  "prefix": "fkm_Ab12",
+  "created_at": "…",
+  "created_by": "someone@example.com",
+  "last_used_at": "…",
+  "expires_at": null
+}
+```
+
+### Series point
+
+```json
+{ "t": "2026-12-11T10:00:00Z", "bytes_in": 0, "bytes_out": 0, "requests": 0, "connectors_online": 1 }
+```
+
+`t` is the bucket start. Counters are totals within the bucket;
+`connectors_online` is the max seen in the bucket (for a single tunnel: 0 or 1).
+
+Ranges and bucket sizes: `24h` → 5-minute buckets, `7d` → 1-hour buckets,
+`30d` → 6-hour buckets. Empty buckets are returned as zeros so the series is
+continuous.
+
+## Endpoints
+
+### Meta
+
+| Method | Path | Role | Response |
+|---|---|---|---|
+| GET | `/health` | none | `{ "ok": true, "version": "0.4.0" }` |
+| GET | `/me` | any | `{ "auth": "access" \| "api_key", "identity": "<email or key name>", "role": "admin" \| "tunnels" }` |
+| GET | `/server` | any | `{ "domain": "fkmtime.com", "panel_domain": "panel.fkmtime.com", "connector_port": 6969, "ssh_port": 2020, "http_port": 80, "https_port": 443, "version": "0.4.0", "started_at": "…" }` |
+
+### Tunnels
+
+| Method | Path | Role | Body | Response |
+|---|---|---|---|---|
+| GET | `/tunnels` | tunnels | | `{ "tunnels": [Tunnel] }` sorted by name |
+| POST | `/tunnels` | tunnels | `{ "name": "wls", "description"?: "…" }` | `201 { "tunnel": Tunnel, "token": "<decimal u128>" }` |
+| GET | `/tunnels/{name}` | tunnels | | `{ "tunnel": Tunnel }` |
+| PATCH | `/tunnels/{name}` | tunnels | `{ "description": "…" }` | `{ "tunnel": Tunnel }` |
+| DELETE | `/tunnels/{name}` | tunnels | | `204`; disconnects a live connector |
+| GET | `/tunnels/{name}/token` | tunnels | | `{ "token": "<decimal u128>" }` |
+| POST | `/tunnels/{name}/rotate-token` | tunnels | | `{ "token": "…" }`; old token stops working, live connector is disconnected |
+| POST | `/tunnels/{name}/disconnect` | tunnels | | `204`; the connector may reconnect |
+| GET | `/tunnels/{name}/stats?range=24h\|7d\|30d` | tunnels | | `{ "range": "24h", "bucket_seconds": 300, "series": [Point], "totals": { "bytes_in", "bytes_out", "requests" } }` |
+
+`totals` in a stats response cover the requested range only.
+
+### Overview stats
+
+| Method | Path | Role | Response |
+|---|---|---|---|
+| GET | `/stats?range=24h\|7d\|30d` | tunnels | `{ "range", "bucket_seconds", "series": [Point], "totals": {…}, "tunnels_total": 3, "connectors_online": 1, "top_tunnels": [{ "name", "bytes_in", "bytes_out", "requests" }] }` (top 10 by bytes in+out over the range) |
+
+### API keys (admin)
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/api-keys` | | `{ "api_keys": [ApiKey] }` |
+| POST | `/api-keys` | `{ "name": "…", "role": "admin" \| "tunnels", "expires_at"?: "…" }` | `201 { "api_key": ApiKey, "key": "fkm_…" }` (the only time the key is shown) |
+| DELETE | `/api-keys/{id}` | | `204` |
+
+### Audit log (admin)
+
+| Method | Path | Response |
+|---|---|---|
+| GET | `/audit-log?limit=100&before=<id>` | `{ "entries": [{ "id": 12, "at": "…", "actor": "someone@example.com" \| "key:fkmtime-backend", "action": "tunnel.create", "target": "wls", "ip": "1.2.3.4" }] }` newest first |
+
+Actions: `tunnel.create`, `tunnel.update`, `tunnel.delete`, `tunnel.rotate_token`,
+`tunnel.disconnect`, `api_key.create`, `api_key.delete`.
+
+## Example
+
+```bash
+curl -s https://panel.fkmtime.com/api/v1/tunnels \
+  -H "Authorization: Bearer $FKM_API_KEY"
+
+curl -s -X POST https://panel.fkmtime.com/api/v1/tunnels \
+  -H "Authorization: Bearer $FKM_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"debica","description":"Debica Open 2027"}'
+```

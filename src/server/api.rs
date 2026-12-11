@@ -215,7 +215,10 @@ async fn create_tunnel(
     State(state): State<AppState>,
     ApiJson(body): ApiJson<CreateTunnel>,
 ) -> ApiResult<impl IntoResponse> {
+    // The response carries the new token, so creating also needs tunnels:tokens;
+    // otherwise delete + create would hand out a token for any tunnel name.
     id.require(Scope::TunnelsWrite)?;
+    id.require(Scope::TunnelsTokens)?;
     let (tunnel, token) = state.create_tunnel(&body.name, &body.description).await?;
     audit::record(
         &state.db,
@@ -339,7 +342,6 @@ struct Overview {
     top_tunnels: Vec<TopTunnel>,
 }
 
-/// Covers only the tunnels the identity sees.
 async fn overview_stats(
     id: Identity,
     State(state): State<AppState>,
@@ -393,6 +395,13 @@ async fn create_api_key(
     if !may_manage(&id, body.scopes) {
         return Err(ApiError::forbidden(
             "A key can't be given scopes beyond your own",
+        ));
+    }
+    if let Some(limit) = id.expires_at
+        && body.expires_at.is_none_or(|e| e > limit)
+    {
+        return Err(ApiError::forbidden(
+            "A key can't outlive the key that creates it",
         ));
     }
 

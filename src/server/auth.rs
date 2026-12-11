@@ -6,6 +6,7 @@ use crate::{
     state::AppState,
 };
 use axum::extract::FromRequestParts;
+use chrono::{DateTime, Utc};
 use http::{HeaderMap, Method, header, request::Parts};
 use serde::Serialize;
 use std::net::{IpAddr, SocketAddr};
@@ -28,10 +29,12 @@ pub struct Identity {
     /// Access email, or the API key's name.
     pub name: String,
     pub scopes: Scopes,
+    /// Set for API keys that expire; keys they create may not outlive them.
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 impl Identity {
-    /// The audit log actor: the email, or `key:<name>`.
+    /// The audit log actor: the email, or `key:<name>#<id prefix>` (names aren't unique).
     pub fn actor(&self) -> String {
         match self.method {
             AuthMethod::Access => self.name.clone(),
@@ -71,8 +74,9 @@ async fn api_key_identity(value: Option<&str>, state: &AppState) -> Result<Ident
         .ok_or_else(ApiError::unauthorized)?;
     Ok(Identity {
         method: AuthMethod::ApiKey,
-        name: key.name,
+        name: format!("{}#{}", key.name, &key.id[..8]),
         scopes: key.scopes,
+        expires_at: key.expires_at,
     })
 }
 
@@ -111,6 +115,7 @@ async fn access_identity(
         method: AuthMethod::Access,
         name: email,
         scopes: Scopes::all(),
+        expires_at: None,
     })
 }
 

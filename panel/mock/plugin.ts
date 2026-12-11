@@ -60,21 +60,23 @@ export function mockScopes(env: string | undefined): Scope[] {
 		.filter((s): s is Scope => (ALL_SCOPES as readonly string[]).includes(s));
 }
 
-/** The scope an endpoint needs (docs/api.md); null for /health, /me and /server. */
-function scopeFor(method: string, seg: string[]): Scope | null {
+/** The scopes an endpoint needs (docs/api.md); none for /health, /me and /server. */
+function scopesFor(method: string, seg: string[]): Scope[] {
 	switch (seg[0]) {
 		case 'stats':
-			return 'stats:read';
+			return ['stats:read'];
 		case 'api-keys':
-			return 'api_keys:manage';
+			return ['api_keys:manage'];
 		case 'audit-log':
-			return 'audit:read';
+			return ['audit:read'];
 		case 'tunnels':
-			if (seg[2] === 'stats') return 'stats:read';
-			if (seg[2] === 'token' || seg[2] === 'rotate-token') return 'tunnels:tokens';
-			return method === 'GET' ? 'tunnels:read' : 'tunnels:write';
+			if (seg[2] === 'stats') return ['stats:read'];
+			if (seg[2] === 'token' || seg[2] === 'rotate-token') return ['tunnels:tokens'];
+			if (method === 'GET') return ['tunnels:read'];
+			// Creating returns the new token.
+			return seg.length === 1 ? ['tunnels:write', 'tunnels:tokens'] : ['tunnels:write'];
 		default:
-			return null;
+			return [];
 	}
 }
 
@@ -142,9 +144,8 @@ export function mockApi(opts: { scopes: Scope[] }): Plugin {
 			return [200, { auth: 'access', identity: actor, scopes: opts.scopes }];
 		if (method === 'GET' && path === '/server') return [200, db.server];
 
-		const needed = scopeFor(method, seg);
-		if (needed && !opts.scopes.includes(needed))
-			throw new HttpError(403, 'forbidden', `This action needs the ${needed} scope`);
+		const needed = scopesFor(method, seg).find((s) => !opts.scopes.includes(s));
+		if (needed) throw new HttpError(403, 'forbidden', `This action needs the ${needed} scope`);
 
 		if (method === 'GET' && path === '/stats') {
 			const r = range(url);

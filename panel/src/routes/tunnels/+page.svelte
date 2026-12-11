@@ -44,6 +44,8 @@
 		);
 	});
 	const onlineCount = $derived(tunnels?.filter((t) => t.online).length ?? 0);
+	// Creating returns the new token, so the server also requires tunnels:tokens.
+	const canCreate = $derived(can('tunnels:write') && can('tunnels:tokens'));
 
 	// Row actions
 	let pending = $state<{ kind: 'disconnect' | 'delete'; tunnel: Tunnel } | null>(null);
@@ -86,7 +88,7 @@
 					{tunnels.length} total · {onlineCount} online
 				</p>{/if}
 		</div>
-		{#if can('tunnels:write')}
+		{#if canCreate}
 			<button class="btn btn-primary" onclick={() => (createOpen = true)}>New tunnel</button>
 		{/if}
 	</div>
@@ -113,7 +115,7 @@
 	{:else if tunnels.length === 0}
 		<div class="card px-6 py-12 text-center">
 			<p class="font-medium">No tunnels yet</p>
-			{#if can('tunnels:write')}
+			{#if canCreate}
 				<p class="mt-1 text-sm text-muted">Create one to get a connector token.</p>
 				<button class="btn btn-primary mt-4" onclick={() => (createOpen = true)}>New tunnel</button>
 			{/if}

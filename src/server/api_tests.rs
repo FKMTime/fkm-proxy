@@ -121,41 +121,46 @@ async fn each_endpoint_needs_its_scope() {
     use Scope::*;
     let state = state(None);
     let app = panel::app(state.clone());
-    let rows: &[(Method, &str, Option<Value>, Scope)] = &[
-        (Method::GET, "/tunnels", None, TunnelsRead),
-        (Method::GET, "/tunnels/wls", None, TunnelsRead),
+    let rows: &[(Method, &str, Option<Value>, &[Scope])] = &[
+        (Method::GET, "/tunnels", None, &[TunnelsRead]),
+        (Method::GET, "/tunnels/wls", None, &[TunnelsRead]),
         (
             Method::POST,
             "/tunnels",
             Some(json!({ "name": "new" })),
-            TunnelsWrite,
+            &[TunnelsWrite, TunnelsTokens],
         ),
         (
             Method::PATCH,
             "/tunnels/wls",
             Some(json!({ "description": "x" })),
-            TunnelsWrite,
+            &[TunnelsWrite],
         ),
-        (Method::POST, "/tunnels/wls/disconnect", None, TunnelsWrite),
-        (Method::DELETE, "/tunnels/wls", None, TunnelsWrite),
-        (Method::GET, "/tunnels/wls/token", None, TunnelsTokens),
+        (
+            Method::POST,
+            "/tunnels/wls/disconnect",
+            None,
+            &[TunnelsWrite],
+        ),
+        (Method::DELETE, "/tunnels/wls", None, &[TunnelsWrite]),
+        (Method::GET, "/tunnels/wls/token", None, &[TunnelsTokens]),
         (
             Method::POST,
             "/tunnels/wls/rotate-token",
             None,
-            TunnelsTokens,
+            &[TunnelsTokens],
         ),
-        (Method::GET, "/stats", None, StatsRead),
-        (Method::GET, "/tunnels/wls/stats", None, StatsRead),
-        (Method::GET, "/api-keys", None, ApiKeysManage),
+        (Method::GET, "/stats", None, &[StatsRead]),
+        (Method::GET, "/tunnels/wls/stats", None, &[StatsRead]),
+        (Method::GET, "/api-keys", None, &[ApiKeysManage]),
         (
             Method::POST,
             "/api-keys",
             Some(json!({ "name": "x", "scopes": ["api_keys:manage"] })),
-            ApiKeysManage,
+            &[ApiKeysManage],
         ),
-        (Method::DELETE, "/api-keys/{id}", None, ApiKeysManage),
-        (Method::GET, "/audit-log", None, AuditRead),
+        (Method::DELETE, "/api-keys/{id}", None, &[ApiKeysManage]),
+        (Method::GET, "/audit-log", None, &[AuditRead]),
     ];
 
     for (method, path, body, scope) in rows {
@@ -163,9 +168,14 @@ async fn each_endpoint_needs_its_scope() {
         let target = new_key("target", &[ApiKeysManage]);
         let (target, _) = api_keys::create(&state.db, target, "test").await.unwrap();
         let path = format!("/api/v1{}", path.replace("{id}", &target.id));
-        let others: Vec<_> = Scope::ALL.into_iter().filter(|s| s != scope).collect();
+        // Allowed with exactly the required scopes; denied when any one is missing.
+        let mut cases = vec![(scope.to_vec(), true)];
+        for missing in scope.iter() {
+            let others = Scope::ALL.into_iter().filter(|s| s != missing).collect();
+            cases.push((others, false));
+        }
 
-        for (scopes, allowed) in [(vec![*scope], true), (others, false)] {
+        for (scopes, allowed) in cases {
             let key = key(&state, "k", &scopes).await;
             let mut r = req(method.clone(), &path).bearer(&key);
             if let Some(body) = body {
@@ -194,7 +204,9 @@ async fn each_endpoint_needs_its_scope() {
         let (status, _, _) = req(Method::GET, path).bearer(&key).send(&app).await;
         assert_eq!(status, StatusCode::OK, "{path}");
     }
-    let (_, _, body) = req(Method::GET, "/api/v1/me").bearer(&key).send(&app).await;
+    let (_, _, mut body) = req(Method::GET, "/api/v1/me").bearer(&key).send(&app).await;
+    assert!(body["identity"].as_str().unwrap().starts_with("ci#"));
+    body["identity"] = json!("ci");
     assert_eq!(
         body,
         json!({ "auth": "api_key", "identity": "ci", "scopes": ["audit:read"] })
@@ -353,7 +365,13 @@ async fn create_rotate_delete_flow() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|e| (e["action"].as_str().unwrap(), e["actor"].as_str().unwrap()))
+        .map(|e| {
+            let actor = e["actor"].as_str().unwrap();
+            (
+                e["action"].as_str().unwrap(),
+                actor.split('#').next().unwrap(),
+            )
+        })
         .collect();
     assert_eq!(
         actions,
@@ -380,7 +398,8 @@ async fn api_key_management() {
     assert_eq!(status, StatusCode::CREATED);
     let new_key = body["key"].as_str().unwrap().to_owned();
     let id = body["api_key"]["id"].as_str().unwrap().to_owned();
-    assert_eq!(body["api_key"]["created_by"], "key:admin");
+    let created_by = body["api_key"]["created_by"].as_str().unwrap();
+    assert!(created_by.starts_with("key:admin#"), "{created_by}");
     assert_eq!(body["api_key"]["prefix"], new_key[..8]);
 
     let (status, _, _) = req(Method::GET, "/api/v1/tunnels")
@@ -499,4 +518,28 @@ async fn oversized_body_is_rejected() {
         .send(&app)
         .await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn keys_cannot_outlive_their_creator() {
+    let state = state(None);
+    let mut creator = new_key("short", &Scope::ALL);
+    let limit = chrono::Utc::now() + chrono::Duration::hours(1);
+    creator.expires_at = Some(limit);
+    let (_, key) = api_keys::create(&state.db, creator, "test").await.unwrap();
+    let app = panel::app(state);
+
+    let create = |expires_at: Option<chrono::DateTime<chrono::Utc>>| {
+        req(Method::POST, "/api/v1/api-keys")
+            .bearer(&key)
+            .json(json!({ "name": "copy", "scopes": ["tunnels:read"], "expires_at": expires_at }))
+    };
+    let later = limit + chrono::Duration::minutes(1);
+    for expires_at in [None, Some(later)] {
+        let (status, _, _) = create(expires_at).send(&app).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{expires_at:?}");
+    }
+    let sooner = limit - chrono::Duration::minutes(1);
+    let (status, _, _) = create(Some(sooner)).send(&app).await;
+    assert_eq!(status, StatusCode::CREATED);
 }

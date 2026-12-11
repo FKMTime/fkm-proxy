@@ -39,7 +39,7 @@ Each API key holds a non-empty set of scopes, chosen when it is created:
 | Scope | Allows |
 |---|---|
 | `tunnels:read` | `GET /tunnels`, `GET /tunnels/{name}` |
-| `tunnels:write` | `POST /tunnels` (returns the new token), `PATCH`/`DELETE /tunnels/{name}`, `POST /tunnels/{name}/disconnect` |
+| `tunnels:write` | `POST /tunnels` (also needs `tunnels:tokens`, since it returns the new token), `PATCH`/`DELETE /tunnels/{name}`, `POST /tunnels/{name}/disconnect` |
 | `tunnels:tokens` | `GET /tunnels/{name}/token`, `POST /tunnels/{name}/rotate-token` |
 | `stats:read` | `GET /stats`, `GET /tunnels/{name}/stats` |
 | `api_keys:manage` | `GET`/`POST /api-keys`, `DELETE /api-keys/{id}` |
@@ -49,6 +49,7 @@ Each API key holds a non-empty set of scopes, chosen when it is created:
 
 **Escalation guard.** With `api_keys:manage`, a key can only create keys whose
 scopes are a subset of its own, and can only revoke such keys; otherwise `403`.
+A key that expires can only create keys that expire no later than itself (`403`).
 An empty or unknown scope list is `400`.
 
 ## Errors
@@ -152,7 +153,7 @@ continuous.
 | Method | Path | Scope | Body | Response |
 |---|---|---|---|---|
 | GET | `/tunnels` | `tunnels:read` | | `{ "tunnels": [Tunnel] }` sorted by name |
-| POST | `/tunnels` | `tunnels:write` | `{ "name": "wls", "description"?: "…" }` | `201 { "tunnel": Tunnel, "token": "<decimal u128>" }` |
+| POST | `/tunnels` | `tunnels:write` + `tunnels:tokens` | `{ "name": "wls", "description"?: "…" }` | `201 { "tunnel": Tunnel, "token": "<decimal u128>" }` |
 | GET | `/tunnels/{name}` | `tunnels:read` | | `{ "tunnel": Tunnel }` |
 | PATCH | `/tunnels/{name}` | `tunnels:write` | `{ "description": "…" }` | `{ "tunnel": Tunnel }` |
 | DELETE | `/tunnels/{name}` | `tunnels:write` | | `204`; disconnects a live connector |
@@ -181,7 +182,7 @@ continuous.
 
 | Method | Path | Response |
 |---|---|---|
-| GET | `/audit-log?limit=100&before=<id>` | `{ "entries": [{ "id": 12, "at": "…", "actor": "someone@example.com" \| "key:fkmtime-backend", "action": "tunnel.create", "target": "wls", "ip": "1.2.3.4" }] }` newest first |
+| GET | `/audit-log?limit=100&before=<id>` | `{ "entries": [{ "id": 12, "at": "…", "actor": "someone@example.com" \| "key:fkmtime-backend#6f1c2a9b", "action": "tunnel.create", "target": "wls", "ip": "1.2.3.4" }] }` newest first |
 
 Actions: `tunnel.create`, `tunnel.update`, `tunnel.delete`, `tunnel.rotate_token`,
 `tunnel.disconnect`, `api_key.create`, `api_key.delete`.

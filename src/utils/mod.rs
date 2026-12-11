@@ -6,7 +6,6 @@ use std::{
     task::Context,
     time::Duration,
 };
-use thiserror::Error;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::TcpStream,
@@ -196,20 +195,15 @@ pub fn parse_socketaddr(arg: &str) -> Result<SocketAddr> {
     Err(anyhow::anyhow!("No ipv4 socketaddr found!"))
 }
 
-pub fn generate_string_packet(string: &str) -> Result<Vec<u8>> {
-    let mut bytes = string.as_bytes().to_vec();
-    bytes.push(0); // null terminator
-
-    Ok(bytes)
-}
-
+/// Writes `string` followed by a NUL terminator.
 pub async fn send_string_to_stream<T>(stream: &mut T, string: &str) -> Result<()>
 where
     T: AsyncWrite + Unpin,
 {
-    let bytes = generate_string_packet(string)?;
+    let mut bytes = Vec::with_capacity(string.len() + 1);
+    bytes.extend_from_slice(string.as_bytes());
+    bytes.push(0);
     stream.write_all(&bytes).await?;
-
     Ok(())
 }
 
@@ -230,18 +224,6 @@ where
     }
 
     Ok(String::from_utf8(buffer)?)
-}
-
-#[derive(Error, Debug)]
-pub enum HelloPacketError {
-    #[error("Token mismatch!")]
-    TokenMismatch,
-
-    #[error(transparent)]
-    TryFromSlice(#[from] std::array::TryFromSliceError),
-
-    #[error(transparent)]
-    Anyhow(#[from] anyhow::Error),
 }
 
 pub fn read_http_host(in_buffer: &[u8]) -> Result<String> {

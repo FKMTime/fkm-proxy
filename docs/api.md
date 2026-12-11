@@ -24,6 +24,10 @@ Every `/api/v1` route except `GET /api/v1/health` needs one of:
      **cookie** must also send `X-Requested-With: fkm-panel` (CSRF guard: a
      cross-site form or `fetch` cannot add it without a CORS preflight, and the
      API sends no CORS headers).
+     A cookie-authenticated `POST`/`PATCH`/`DELETE` without that header gets
+     `403` with error code `forbidden`. Cloudflare also adds the assertion
+     header to browser requests, so any request carrying the `CF_Authorization`
+     cookie counts as cookie-authenticated.
 
 If both are present, the API key wins. Missing/invalid auth → `401`.
 Insufficient role → `403`.
@@ -43,8 +47,13 @@ Non-2xx responses have this body:
 { "error": { "code": "tunnel_exists", "message": "Tunnel \"wls\" already exists" } }
 ```
 
-Codes: `bad_request`, `invalid_name`, `reserved_name`, `unauthorized`,
-`forbidden`, `not_found`, `tunnel_exists`, `internal`.
+Codes and their statuses: `bad_request` (400; 413 for bodies over 64 KiB,
+415 for a missing JSON content type), `invalid_name` (400), `reserved_name`
+(400), `unauthorized` (401), `forbidden` (403), `not_found` (404),
+`tunnel_exists` (409), `internal` (500).
+
+Limits: tunnel `description` at most 500 characters, API key `name` 1–64
+characters.
 
 ## Objects
 
@@ -119,6 +128,8 @@ continuous.
 | GET | `/health` | none | `{ "ok": true, "version": "0.4.0" }` |
 | GET | `/me` | any | `{ "auth": "access" \| "api_key", "identity": "<email or key name>", "role": "admin" \| "tunnels" }` |
 | GET | `/server` | any | `{ "domain": "fkmtime.com", "panel_domain": "panel.fkmtime.com", "connector_port": 6969, "ssh_port": 2020, "http_port": 80, "https_port": 443, "version": "0.4.0", "started_at": "…" }` |
+
+`ssh_port` is `null` when SSH is disabled.
 
 ### Tunnels
 

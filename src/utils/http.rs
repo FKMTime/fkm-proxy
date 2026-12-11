@@ -52,7 +52,3 @@ pub fn construct_raw_http_resp(status: u16, content: &[u8], content_type: &str) 
     result.extend_from_slice(content);
     result
 }
-
-pub fn construct_http_redirect(url: &str) -> String {
-    format!("HTTP/1.1 301 Moved Permanently\r\nLocation: {url}\r\nContent-Length: 0\r\n\r\n",)
-}

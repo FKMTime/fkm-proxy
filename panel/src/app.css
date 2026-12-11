@@ -1,0 +1,160 @@
+@import 'tailwindcss';
+@import 'uplot/dist/uPlot.min.css';
+
+/* Colors are tokens; dark mode follows the OS. Tailwind utilities read them through @theme. */
+:root {
+	color-scheme: light;
+	--c-bg: #f6f7f9;
+	--c-surface: #ffffff;
+	--c-surface-2: #f1f3f5;
+	--c-border: #e3e6ea;
+	--c-text: #191b1f;
+	--c-muted: #646b75;
+	--c-accent: #2563eb;
+	--c-accent-text: #ffffff;
+	--c-danger: #dc2626;
+	--c-danger-soft: #fdecec;
+	--c-ok: #15803d;
+	--c-ok-soft: #e6f4ea;
+	--c-warn-soft: #fff6e0;
+	--c-grid: #eceef1;
+	--c-series-1: #257de0;
+	--c-series-2: #f47230;
+}
+@media (prefers-color-scheme: dark) {
+	:root {
+		color-scheme: dark;
+		--c-bg: #111214;
+		--c-surface: #191a1d;
+		--c-surface-2: #222428;
+		--c-border: #2e3035;
+		--c-text: #eceef1;
+		--c-muted: #9a9fa8;
+		--c-accent: #3b82f6;
+		--c-accent-text: #ffffff;
+		--c-danger: #f05252;
+		--c-danger-soft: #3a1d1f;
+		--c-ok: #3fbf68;
+		--c-ok-soft: #16301f;
+		--c-warn-soft: #3a3018;
+		--c-grid: #26282c;
+		--c-series-1: #338ced;
+		--c-series-2: #e76624;
+	}
+}
+
+@theme inline {
+	--color-bg: var(--c-bg);
+	--color-surface: var(--c-surface);
+	--color-surface-2: var(--c-surface-2);
+	--color-border: var(--c-border);
+	--color-fg: var(--c-text);
+	--color-muted: var(--c-muted);
+	--color-accent: var(--c-accent);
+	--color-accent-fg: var(--c-accent-text);
+	--color-danger: var(--c-danger);
+	--color-danger-soft: var(--c-danger-soft);
+	--color-ok: var(--c-ok);
+	--color-ok-soft: var(--c-ok-soft);
+	--color-warn-soft: var(--c-warn-soft);
+	--color-series-1: var(--c-series-1);
+	--color-series-2: var(--c-series-2);
+	--font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+	--font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+}
+
+@layer base {
+	html {
+		background: var(--c-bg);
+		color: var(--c-text);
+	}
+	body {
+		@apply font-sans text-sm antialiased;
+	}
+	:focus-visible {
+		outline: 2px solid var(--c-accent);
+		outline-offset: 2px;
+	}
+	dialog::backdrop {
+		background: rgb(0 0 0 / 0.45);
+	}
+}
+
+@layer components {
+	.card {
+		@apply rounded-lg border border-border bg-surface;
+	}
+	.btn {
+		@apply inline-flex items-center justify-center gap-1.5 rounded-md border border-border bg-surface px-3 py-1.5 text-sm font-medium whitespace-nowrap text-fg transition-colors hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-50;
+	}
+	.btn-primary {
+		@apply border-accent bg-accent text-accent-fg hover:bg-accent hover:brightness-110;
+	}
+	.btn-danger {
+		@apply border-danger bg-danger text-white hover:bg-danger hover:brightness-110;
+	}
+	.btn-ghost {
+		@apply border-transparent bg-transparent;
+	}
+	.btn-sm {
+		@apply px-2 py-1 text-xs;
+	}
+	.input {
+		@apply w-full rounded-md border border-border bg-surface px-2.5 py-1.5 text-sm text-fg placeholder:text-muted focus:border-accent focus:outline-none;
+	}
+	.label {
+		@apply mb-1 block text-xs font-medium text-muted;
+	}
+	.table {
+		@apply w-full text-left text-sm;
+	}
+	.table th {
+		@apply border-b border-border px-3 py-2 text-xs font-medium tracking-wide text-muted uppercase;
+	}
+	.table td {
+		@apply border-b border-border px-3 py-2 align-middle;
+	}
+	.table tbody tr:last-child td {
+		@apply border-b-0;
+	}
+	.table tbody tr:hover td {
+		@apply bg-surface-2/50;
+	}
+}
+
+/* uPlot: theme its legend/cursor with the tokens */
+.u-legend {
+	color: var(--c-text);
+	font-size: 12px;
+	text-align: left;
+	padding: 4px 0 0;
+}
+.u-legend .u-marker {
+	border-radius: 2px;
+}
+.u-legend th {
+	font-weight: 500;
+	color: var(--c-muted);
+}
+.u-legend .u-value {
+	font-variant-numeric: tabular-nums;
+}
+.u-select {
+	background: color-mix(in srgb, var(--c-accent) 12%, transparent);
+}
+.u-cursor-pt {
+	border-color: var(--c-surface) !important;
+}
+
+/* Replaces the inline style SvelteKit puts on its route announcer (stripped for the CSP). */
+#svelte-announcer {
+	position: absolute;
+	left: 0;
+	top: 0;
+	clip: rect(0 0 0 0);
+	clip-path: inset(50%);
+	overflow: hidden;
+	white-space: nowrap;
+	width: 1px;
+	height: 1px;
+}

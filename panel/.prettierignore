@@ -1,0 +1,5 @@
+build
+.svelte-kit
+node_modules
+screenshots
+pnpm-lock.yaml

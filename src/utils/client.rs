@@ -74,6 +74,10 @@ struct ConnectionOpener {
 /// tunnel stream.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The server pings every 10 s (15 s before 0.4) and drops a connector 20 s
+/// after its last pong; waiting longer than that only delays the redial.
+const PING_DEADLINE: Duration = Duration::from_secs(25);
+
 async fn by<F: std::future::Future>(deadline: Instant, f: F) -> Result<F::Output> {
     tokio::time::timeout_at(deadline, f)
         .await
@@ -227,10 +231,7 @@ async fn connector(options: &Options) -> Result<()> {
         "Access through:\n - http://{domain}:{nonssl_port}\n - https://{domain}:{ssl_port}"
     );
 
-    let mut last_ping = tokio::time::interval_at(
-        Instant::now() + Duration::from_secs(30),
-        Duration::from_secs(30),
-    );
+    let mut last_ping = tokio::time::interval_at(Instant::now() + PING_DEADLINE, PING_DEADLINE);
 
     let consts = Arc::new(options.consts.clone());
     loop {
@@ -299,7 +300,7 @@ async fn connector(options: &Options) -> Result<()> {
                 });
             }
             _ = last_ping.tick() => {
-                tracing::error!("No ping for 30s! Closing connector");
+                tracing::error!("No ping for {PING_DEADLINE:?}! Closing connector");
                 return Ok(());
             }
         }

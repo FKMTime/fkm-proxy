@@ -4,7 +4,7 @@
 import { createServer } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
-import { mockApi } from '../mock/plugin.ts';
+import { mockApi, mockScopes } from '../mock/plugin.ts';
 
 export const CSP = [
 	"default-src 'self'",
@@ -26,11 +26,8 @@ const TYPES = {
 	'.json': 'application/json'
 };
 
-export function serve(
-	port = 4173,
-	role = process.env.FKM_MOCK_ROLE === 'tunnels' ? 'tunnels' : 'admin'
-) {
-	const mock = mockApi({ role }).api.middleware;
+export function serve(port = 4173, scopes = mockScopes(process.env.FKM_MOCK_SCOPES)) {
+	const mock = mockApi({ scopes }).api.middleware;
 	const root = new URL('../build/', import.meta.url).pathname;
 	const server = createServer((req, res) => {
 		mock(req, res, async () => {

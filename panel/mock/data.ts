@@ -1,3 +1,13 @@
+export const ALL_SCOPES = [
+	'tunnels:read',
+	'tunnels:write',
+	'tunnels:tokens',
+	'stats:read',
+	'api_keys:manage',
+	'audit:read'
+] as const;
+export type Scope = (typeof ALL_SCOPES)[number];
+
 // Realistic fake data for the mock API.
 export type Range = '24h' | '7d' | '30d';
 
@@ -28,7 +38,7 @@ type Connector = ReturnType<typeof connector>;
 export interface MockApiKey {
 	id: string;
 	name: string;
-	role: 'admin' | 'tunnels';
+	scopes: Scope[];
 	prefix: string;
 	created_at: string;
 	created_by: string;
@@ -128,7 +138,7 @@ export function createData() {
 		{
 			id: '6f1c2a0e-5d1b-4c2e-9a77-1b2f3c4d5e6f',
 			name: 'fkmtime-backend',
-			role: 'tunnels',
+			scopes: ['tunnels:read', 'tunnels:write', 'tunnels:tokens', 'stats:read'],
 			prefix: 'fkm_Ab12',
 			created_at: ago(80 * D),
 			created_by: 'filip@example.com',
@@ -138,7 +148,7 @@ export function createData() {
 		{
 			id: '9a3e7b11-0c4d-4e5f-8a9b-0c1d2e3f4a5b',
 			name: 'grafana-scraper',
-			role: 'tunnels',
+			scopes: ['tunnels:read', 'stats:read'],
 			prefix: 'fkm_x9Qe',
 			created_at: ago(30 * D),
 			created_by: 'ops@example.com',
@@ -148,7 +158,7 @@ export function createData() {
 		{
 			id: 'c0ffee00-1111-4222-8333-444455556666',
 			name: 'ci-deploy',
-			role: 'admin',
+			scopes: [...ALL_SCOPES],
 			prefix: 'fkm_Zz07',
 			created_at: ago(200 * D),
 			created_by: 'filip@example.com',

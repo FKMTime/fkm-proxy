@@ -7,7 +7,7 @@ at the root of `PANEL_DOMAIN` with SPA fallback to `index.html`.
 ```sh
 pnpm install
 pnpm dev:mock          # fake API with realistic data (mock/), no server needed
-                       # FKM_MOCK_ROLE=tunnels to see the non-admin UI
+                       # FKM_MOCK_SCOPES=tunnels:read,stats:read to see a narrower key's UI
 FKM_DEV_API_KEY=fkm_… pnpm dev   # proxies /api to FKM_API_URL (default http://127.0.0.1:8080)
                                  # and adds the key server-side; it never reaches the bundle
 pnpm check && pnpm lint && pnpm build

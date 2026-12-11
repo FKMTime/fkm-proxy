@@ -1,4 +1,29 @@
-export type Role = 'admin' | 'tunnels';
+export type Scope =
+	| 'tunnels:read'
+	| 'tunnels:write'
+	| 'tunnels:tokens'
+	| 'stats:read'
+	| 'api_keys:manage'
+	| 'audit:read';
+
+/** Every scope, in docs/api.md order, with what it allows. */
+export const SCOPES: { scope: Scope; description: string }[] = [
+	{ scope: 'tunnels:read', description: 'List tunnels and view their details' },
+	{ scope: 'tunnels:write', description: 'Create, edit, delete and disconnect tunnels' },
+	{ scope: 'tunnels:tokens', description: 'Reveal and rotate connector tokens' },
+	{ scope: 'stats:read', description: 'Traffic statistics' },
+	{ scope: 'api_keys:manage', description: 'Create and revoke API keys' },
+	{ scope: 'audit:read', description: 'Read the audit log' }
+];
+
+export const SCOPE_PRESETS: { label: string; scopes: Scope[] }[] = [
+	{ label: 'Read-only', scopes: ['tunnels:read', 'stats:read'] },
+	{
+		label: 'Tunnel manager',
+		scopes: ['tunnels:read', 'tunnels:write', 'tunnels:tokens', 'stats:read']
+	},
+	{ label: 'Full access', scopes: SCOPES.map((s) => s.scope) }
+];
 export type Range = '24h' | '7d' | '30d';
 export const RANGES: Range[] = ['24h', '7d', '30d'];
 
@@ -39,7 +64,7 @@ export interface Tunnel {
 export interface ApiKey {
 	id: string;
 	name: string;
-	role: Role;
+	scopes: Scope[];
 	prefix: string;
 	created_at: string;
 	created_by: string;
@@ -69,7 +94,7 @@ export interface OverviewStats extends Stats {
 export interface Me {
 	auth: 'access' | 'api_key';
 	identity: string;
-	role: Role;
+	scopes: Scope[];
 }
 
 export interface ServerInfo {

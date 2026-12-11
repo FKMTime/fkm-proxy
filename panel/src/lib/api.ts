@@ -4,7 +4,7 @@ import type {
 	Me,
 	OverviewStats,
 	Range,
-	Role,
+	Scope,
 	ServerInfo,
 	Stats,
 	Tunnel
@@ -95,10 +95,10 @@ export const api = {
 		request<Stats>('GET', `/tunnels/${enc(name)}/stats?range=${range}`),
 
 	apiKeys: async () => (await request<{ api_keys: ApiKey[] }>('GET', '/api-keys')).api_keys,
-	createApiKey: (name: string, role: Role, expires_at?: string) =>
+	createApiKey: (name: string, scopes: Scope[], expires_at?: string) =>
 		request<{ api_key: ApiKey; key: string }>('POST', '/api-keys', {
 			name,
-			role,
+			scopes,
 			...(expires_at ? { expires_at } : {})
 		}),
 	deleteApiKey: (id: string) => request<void>('DELETE', `/api-keys/${enc(id)}`),

@@ -3,7 +3,8 @@
 	import '../app.css';
 	import { page } from '$app/state';
 	import { api, errorMessage } from '#lib/api.js';
-	import { auth, session } from '#lib/session.svelte.js';
+	import { auth, can, session } from '#lib/session.svelte.js';
+	import { SCOPES, type Scope } from '#lib/types.js';
 	import Spinner from '#lib/components/Spinner.svelte';
 
 	let { children } = $props();
@@ -22,14 +23,14 @@
 	}
 	loadSession();
 
-	const isAdmin = $derived(session.me?.role === 'admin');
-	const NAV = [
-		{ href: '/', label: 'Overview', admin: false },
-		{ href: '/tunnels', label: 'Tunnels', admin: false },
-		{ href: '/api-keys', label: 'API keys', admin: true },
-		{ href: '/audit', label: 'Audit log', admin: true }
-	] as const;
-	const nav = $derived(NAV.filter((n) => isAdmin || !n.admin));
+	const NAV: { href: '/' | '/tunnels' | '/api-keys' | '/audit'; label: string; scope: Scope }[] = [
+		{ href: '/', label: 'Overview', scope: 'stats:read' },
+		{ href: '/tunnels', label: 'Tunnels', scope: 'tunnels:read' },
+		{ href: '/api-keys', label: 'API keys', scope: 'api_keys:manage' },
+		{ href: '/audit', label: 'Audit log', scope: 'audit:read' }
+	];
+	const nav = $derived(NAV.filter((n) => can(n.scope)));
+	const fullAccess = $derived(session.me?.scopes.length === SCOPES.length);
 
 	function active(href: string) {
 		const p = page.url.pathname;
@@ -66,7 +67,12 @@
 				{#if session.me}
 					<span class="flex items-center gap-1.5">
 						<span class="text-fg">{session.me.identity}</span>
-						<span class="rounded bg-surface-2 px-1.5 py-0.5 font-medium">{session.me.role}</span>
+						<span
+							class="rounded bg-surface-2 px-1.5 py-0.5 font-medium"
+							title={session.me.scopes.join(', ')}
+						>
+							{fullAccess ? 'full access' : `${session.me.scopes.length} scopes`}
+						</span>
 					</span>
 				{/if}
 			</div>
@@ -78,7 +84,7 @@
 			<div class="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-2 text-sm">
 				<span>
 					<strong>Access denied.</strong>
-					{auth.forbidden} — your role does not allow this action.
+					{auth.forbidden}
 				</span>
 				<button class="btn btn-sm" onclick={() => (auth.forbidden = null)}>Dismiss</button>
 			</div>

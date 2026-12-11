@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { api, errorMessage } from '#lib/api.js';
-	import { session } from '#lib/session.svelte.js';
+	import { can, session } from '#lib/session.svelte.js';
 	import { useNow } from '#lib/poll.svelte.js';
 	import { datetime, relative } from '#lib/format.js';
-	import type { ApiKey, Role } from '#lib/types.js';
-	import AdminOnly from '#lib/components/AdminOnly.svelte';
+	import { SCOPES, SCOPE_PRESETS, type ApiKey, type Scope } from '#lib/types.js';
+	import RequireScope from '#lib/components/RequireScope.svelte';
 	import Spinner from '#lib/components/Spinner.svelte';
 	import ErrorBox from '#lib/components/ErrorBox.svelte';
 	import Dialog from '#lib/components/Dialog.svelte';
@@ -23,16 +23,21 @@
 			error = errorMessage(e);
 		}
 	}
-	if (session.me?.role === 'admin') load();
+	if (can('api_keys:manage')) load();
 
 	// Create
 	let createOpen = $state(false);
 	let name = $state('');
-	let role = $state<Role>('tunnels');
+	let scopes = $state<Scope[]>([...SCOPE_PRESETS[0].scopes]);
 	let expires = $state('');
 	let busy = $state(false);
 	let createError = $state<string | null>(null);
 	let created = $state<{ key: string; name: string } | null>(null);
+
+	/** Escalation guard (enforced by the server too): only scopes you hold. */
+	const grantable = (list: Scope[]) => list.every((s) => can(s));
+	const sameScopes = (a: Scope[], b: Scope[]) =>
+		a.length === b.length && a.every((s) => b.includes(s));
 
 	const panelOrigin = $derived(
 		session.server ? `https://${session.server.panel_domain}` : location.origin
@@ -45,7 +50,7 @@
 
 	function openCreate() {
 		name = '';
-		role = 'tunnels';
+		scopes = [...SCOPE_PRESETS[0].scopes];
 		expires = '';
 		createError = null;
 		created = null;
@@ -54,13 +59,13 @@
 
 	async function create(e: SubmitEvent) {
 		e.preventDefault();
-		if (!name.trim()) return;
+		if (!name.trim() || scopes.length === 0) return;
 		busy = true;
 		createError = null;
 		try {
 			// <input type="date"> gives a local date; expire at the end of that day (local time).
 			const exp = expires ? new Date(`${expires}T23:59:59`).toISOString() : undefined;
-			const r = await api.createApiKey(name.trim(), role, exp);
+			const r = await api.createApiKey(name.trim(), scopes, exp);
 			created = { key: r.key, name: r.api_key.name };
 			load();
 		} catch (err) {
@@ -100,7 +105,7 @@
 
 <svelte:head><title>API keys · fkm-proxy</title></svelte:head>
 
-<AdminOnly>
+<RequireScope scope="api_keys:manage">
 	<div class="mb-5 flex flex-wrap items-center justify-between gap-3">
 		<div>
 			<h1 class="text-xl font-semibold">API keys</h1>
@@ -126,7 +131,7 @@
 				<thead>
 					<tr>
 						<th>Name</th>
-						<th>Role</th>
+						<th>Scopes</th>
 						<th>Prefix</th>
 						<th>Created</th>
 						<th>Created by</th>
@@ -140,7 +145,13 @@
 						<tr>
 							<td class="font-medium">{k.name}</td>
 							<td>
-								<span class="rounded bg-surface-2 px-1.5 py-0.5 text-xs font-medium">{k.role}</span>
+								<div class="flex max-w-xs flex-wrap gap-1">
+									{#each k.scopes as scope (scope)}
+										<span class="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[11px]">
+											{scope}
+										</span>
+									{/each}
+								</div>
 							</td>
 							<td class="font-mono text-xs">{k.prefix}…</td>
 							<td class="whitespace-nowrap">{datetime(k.created_at)}</td>
@@ -160,6 +171,8 @@
 							<td class="text-right">
 								<button
 									class="btn btn-sm text-danger"
+									disabled={!grantable(k.scopes)}
+									title={grantable(k.scopes) ? undefined : 'This key has scopes you do not hold'}
 									onclick={() => {
 										revoking = k;
 										revokeError = null;
@@ -204,20 +217,40 @@
 					/>
 				</div>
 				<fieldset>
-					<legend class="label">Role</legend>
-					<div class="grid grid-cols-2 gap-2">
-						{#each [{ v: 'tunnels', d: 'Tunnels and stats' }, { v: 'admin', d: 'Everything, incl. keys and audit log' }] as const as r (r.v)}
-							<label
-								class="flex cursor-pointer flex-col rounded-md border px-3 py-2 text-sm {role ===
-								r.v
+					<legend class="label">Scopes</legend>
+					<div class="mb-2 flex flex-wrap gap-1.5">
+						{#each SCOPE_PRESETS as preset (preset.label)}
+							<button
+								type="button"
+								class="btn btn-sm {sameScopes(scopes, preset.scopes)
 									? 'border-accent bg-accent/5'
-									: 'border-border'}"
+									: ''}"
+								disabled={!grantable(preset.scopes)}
+								onclick={() => (scopes = [...preset.scopes])}
 							>
-								<span class="flex items-center gap-2 font-medium">
-									<input type="radio" name="role" value={r.v} bind:group={role} />
-									{r.v}
+								{preset.label}
+							</button>
+						{/each}
+					</div>
+					<div class="space-y-1">
+						{#each SCOPES as s (s.scope)}
+							<label
+								class="flex items-start gap-2 rounded-md px-2 py-1 text-sm {can(s.scope)
+									? 'cursor-pointer hover:bg-surface-2'
+									: 'opacity-50'}"
+								title={can(s.scope) ? undefined : 'You do not hold this scope'}
+							>
+								<input
+									type="checkbox"
+									class="mt-1"
+									value={s.scope}
+									bind:group={scopes}
+									disabled={!can(s.scope)}
+								/>
+								<span>
+									<span class="font-mono text-xs font-medium">{s.scope}</span>
+									<span class="block text-xs text-muted">{s.description}</span>
 								</span>
-								<span class="text-xs text-muted">{r.d}</span>
 							</label>
 						{/each}
 					</div>
@@ -231,7 +264,11 @@
 				{#if createError}<p class="text-sm text-danger" role="alert">{createError}</p>{/if}
 				<div class="flex justify-end gap-2">
 					<button type="button" class="btn" onclick={() => (createOpen = false)}>Cancel</button>
-					<button type="submit" class="btn btn-primary" disabled={!name.trim() || busy}>
+					<button
+						type="submit"
+						class="btn btn-primary"
+						disabled={!name.trim() || scopes.length === 0 || busy}
+					>
 						{busy ? 'Creating…' : 'Create key'}
 					</button>
 				</div>
@@ -250,4 +287,4 @@
 			<button class="btn btn-danger" disabled={revokeBusy} onclick={revoke}>Revoke</button>
 		{/snippet}
 	</Dialog>
-</AdminOnly>
+</RequireScope>

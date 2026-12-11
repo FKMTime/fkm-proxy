@@ -1,7 +1,14 @@
 // Fake implementation of docs/api.md for `pnpm dev:mock`. Runs inside the Vite dev server only.
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin } from 'vite';
-import { createData, seriesFor, type MockApiKey, type Range } from './data.ts';
+import {
+	ALL_SCOPES,
+	createData,
+	seriesFor,
+	type MockApiKey,
+	type Range,
+	type Scope
+} from './data.ts';
 
 const NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const RANGES: Record<Range, { seconds: number; bucket: number }> = {
@@ -44,7 +51,34 @@ async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> 
 	}
 }
 
-export function mockApi(opts: { role: 'admin' | 'tunnels' }): Plugin {
+/** Parses FKM_MOCK_SCOPES (comma list); unset means every scope, like an Access session. */
+export function mockScopes(env: string | undefined): Scope[] {
+	if (!env) return [...ALL_SCOPES];
+	return env
+		.split(',')
+		.map((s) => s.trim())
+		.filter((s): s is Scope => (ALL_SCOPES as readonly string[]).includes(s));
+}
+
+/** The scope an endpoint needs (docs/api.md); null for /health, /me and /server. */
+function scopeFor(method: string, seg: string[]): Scope | null {
+	switch (seg[0]) {
+		case 'stats':
+			return 'stats:read';
+		case 'api-keys':
+			return 'api_keys:manage';
+		case 'audit-log':
+			return 'audit:read';
+		case 'tunnels':
+			if (seg[2] === 'stats') return 'stats:read';
+			if (seg[2] === 'token' || seg[2] === 'rotate-token') return 'tunnels:tokens';
+			return method === 'GET' ? 'tunnels:read' : 'tunnels:write';
+		default:
+			return null;
+	}
+}
+
+export function mockApi(opts: { scopes: Scope[] }): Plugin {
 	const db = createData();
 	const actor = 'dev@example.com';
 	const ip = '127.0.0.1';
@@ -89,9 +123,7 @@ export function mockApi(opts: { role: 'admin' | 'tunnels' }): Plugin {
 		const { token: _token, weight: _weight, ...rest } = t;
 		return { ...rest, rate: liveRate(t) };
 	};
-	const admin = () => {
-		if (opts.role !== 'admin') throw new HttpError(403, 'forbidden', 'Requires role admin');
-	};
+	const holds = (scopes: Scope[]) => scopes.every((s) => opts.scopes.includes(s));
 
 	async function handle(req: IncomingMessage, url: URL): Promise<[number, unknown?]> {
 		const method = req.method ?? 'GET';
@@ -107,8 +139,12 @@ export function mockApi(opts: { role: 'admin' | 'tunnels' }): Plugin {
 		if (method === 'GET' && path === '/health')
 			return [200, { ok: true, version: db.server.version }];
 		if (method === 'GET' && path === '/me')
-			return [200, { auth: 'access', identity: actor, role: opts.role }];
+			return [200, { auth: 'access', identity: actor, scopes: opts.scopes }];
 		if (method === 'GET' && path === '/server') return [200, db.server];
+
+		const needed = scopeFor(method, seg);
+		if (needed && !opts.scopes.includes(needed))
+			throw new HttpError(403, 'forbidden', `This action needs the ${needed} scope`);
 
 		if (method === 'GET' && path === '/stats') {
 			const r = range(url);
@@ -202,19 +238,22 @@ export function mockApi(opts: { role: 'admin' | 'tunnels' }): Plugin {
 		}
 
 		if (seg[0] === 'api-keys') {
-			admin();
 			if (seg.length === 1 && method === 'GET') return [200, { api_keys: db.apiKeys }];
 			if (seg.length === 1 && method === 'POST') {
 				const b = await readBody(req);
 				if (typeof b.name !== 'string' || !b.name.trim())
 					throw new HttpError(400, 'bad_request', 'name is required');
-				if (b.role !== 'admin' && b.role !== 'tunnels')
-					throw new HttpError(400, 'bad_request', 'role must be admin or tunnels');
+				const raw: unknown[] = Array.isArray(b.scopes) ? b.scopes : [];
+				const scopes = ALL_SCOPES.filter((s) => raw.includes(s));
+				if (raw.length === 0 || scopes.length !== new Set(raw).size)
+					throw new HttpError(400, 'bad_request', 'scopes must be a non-empty list of scopes');
+				if (!holds(scopes))
+					throw new HttpError(403, 'forbidden', "A key can't be given scopes beyond your own");
 				const key = randomKey();
 				const k: MockApiKey = {
 					id: crypto.randomUUID(),
 					name: b.name.trim(),
-					role: b.role,
+					scopes,
 					prefix: key.slice(0, 8),
 					created_at: new Date().toISOString(),
 					created_by: actor,
@@ -228,6 +267,8 @@ export function mockApi(opts: { role: 'admin' | 'tunnels' }): Plugin {
 			if (seg.length === 2 && method === 'DELETE') {
 				const i = db.apiKeys.findIndex((k) => k.id === seg[1]);
 				if (i < 0) throw new HttpError(404, 'not_found', 'API key not found');
+				if (!holds(db.apiKeys[i].scopes))
+					throw new HttpError(403, 'forbidden', "Can't revoke a key with scopes beyond your own");
 				audit('api_key.delete', db.apiKeys[i].name);
 				db.apiKeys.splice(i, 1);
 				return [204];
@@ -235,7 +276,6 @@ export function mockApi(opts: { role: 'admin' | 'tunnels' }): Plugin {
 		}
 
 		if (path === '/audit-log' && method === 'GET') {
-			admin();
 			const limit = Math.min(Math.max(Number(url.searchParams.get('limit') ?? 100) || 100, 1), 500);
 			const before = url.searchParams.get('before');
 			const list = before ? db.audit.filter((e) => e.id < Number(before)) : db.audit;

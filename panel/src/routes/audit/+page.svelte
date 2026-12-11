@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { api, errorMessage } from '#lib/api.js';
-	import { session } from '#lib/session.svelte.js';
+	import { can } from '#lib/session.svelte.js';
 	import { datetime } from '#lib/format.js';
 	import type { AuditEntry } from '#lib/types.js';
-	import AdminOnly from '#lib/components/AdminOnly.svelte';
+	import RequireScope from '#lib/components/RequireScope.svelte';
 	import Spinner from '#lib/components/Spinner.svelte';
 	import ErrorBox from '#lib/components/ErrorBox.svelte';
 
@@ -29,7 +29,7 @@
 			loading = false;
 		}
 	}
-	if (session.me?.role === 'admin') load();
+	if (can('audit:read')) load();
 
 	function tone(action: string) {
 		if (action.endsWith('.delete')) return 'text-danger';
@@ -40,7 +40,7 @@
 
 <svelte:head><title>Audit log · fkm-proxy</title></svelte:head>
 
-<AdminOnly>
+<RequireScope scope="audit:read">
 	<div class="mb-5 flex items-center justify-between gap-3">
 		<h1 class="text-xl font-semibold">Audit log</h1>
 		<button class="btn btn-sm" disabled={loading} onclick={() => load()}>Refresh</button>
@@ -91,4 +91,4 @@
 			{/if}
 		</div>
 	{/if}
-</AdminOnly>
+</RequireScope>

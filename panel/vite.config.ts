@@ -24,8 +24,8 @@ export default defineConfig(async ({ mode }) => {
 
 	if (mode === 'mock') {
 		// Dev-only fake API; loaded by the dev server, never bundled into the app.
-		const { mockApi } = await import('./mock/plugin.ts');
-		plugins.unshift(mockApi({ role: env.FKM_MOCK_ROLE === 'tunnels' ? 'tunnels' : 'admin' }));
+		const { mockApi, mockScopes } = await import('./mock/plugin.ts');
+		plugins.unshift(mockApi({ scopes: mockScopes(env.FKM_MOCK_SCOPES) }));
 	}
 
 	const apiProxy: ProxyOptions = {

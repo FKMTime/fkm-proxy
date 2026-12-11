@@ -9,6 +9,8 @@
 	import ErrorBox from '#lib/components/ErrorBox.svelte';
 	import CreateTunnelDialog from '#lib/components/CreateTunnelDialog.svelte';
 	import Dialog from '#lib/components/Dialog.svelte';
+	import RequireScope from '#lib/components/RequireScope.svelte';
+	import { can } from '#lib/session.svelte.js';
 
 	let tunnels = $state<Tunnel[] | null>(null);
 	let error = $state<string | null>(null);
@@ -18,6 +20,7 @@
 	const clock = useNow();
 
 	async function load() {
+		if (!can('tunnels:read')) return;
 		try {
 			tunnels = await api.tunnels();
 			error = null;
@@ -75,115 +78,129 @@
 
 <svelte:head><title>Tunnels · fkm-proxy</title></svelte:head>
 
-<div class="mb-5 flex flex-wrap items-center justify-between gap-3">
-	<div>
-		<h1 class="text-xl font-semibold">Tunnels</h1>
-		{#if tunnels}<p class="text-xs text-muted">
-				{tunnels.length} total · {onlineCount} online
-			</p>{/if}
+<RequireScope scope="tunnels:read">
+	<div class="mb-5 flex flex-wrap items-center justify-between gap-3">
+		<div>
+			<h1 class="text-xl font-semibold">Tunnels</h1>
+			{#if tunnels}<p class="text-xs text-muted">
+					{tunnels.length} total · {onlineCount} online
+				</p>{/if}
+		</div>
+		{#if can('tunnels:write')}
+			<button class="btn btn-primary" onclick={() => (createOpen = true)}>New tunnel</button>
+		{/if}
 	</div>
-	<button class="btn btn-primary" onclick={() => (createOpen = true)}>New tunnel</button>
-</div>
 
-<div class="mb-4 flex flex-wrap gap-2">
-	<input
-		class="input max-w-xs"
-		type="search"
-		placeholder="Search name, domain, description"
-		aria-label="Search tunnels"
-		bind:value={query}
-	/>
-	<select class="input w-auto" aria-label="Filter by status" bind:value={status}>
-		<option value="all">All</option>
-		<option value="online">Online</option>
-		<option value="offline">Offline</option>
-	</select>
-</div>
-
-{#if error}<div class="mb-4"><ErrorBox message={error} retry={load} /></div>{/if}
-
-{#if !tunnels}
-	{#if !error}<Spinner />{/if}
-{:else if tunnels.length === 0}
-	<div class="card px-6 py-12 text-center">
-		<p class="font-medium">No tunnels yet</p>
-		<p class="mt-1 text-sm text-muted">Create one to get a connector token.</p>
-		<button class="btn btn-primary mt-4" onclick={() => (createOpen = true)}>New tunnel</button>
+	<div class="mb-4 flex flex-wrap gap-2">
+		<input
+			class="input max-w-xs"
+			type="search"
+			placeholder="Search name, domain, description"
+			aria-label="Search tunnels"
+			bind:value={query}
+		/>
+		<select class="input w-auto" aria-label="Filter by status" bind:value={status}>
+			<option value="all">All</option>
+			<option value="online">Online</option>
+			<option value="offline">Offline</option>
+		</select>
 	</div>
-{:else}
-	<div class="card overflow-x-auto">
-		<table class="table">
-			<thead>
-				<tr>
-					<th>Name</th>
-					<th>Status</th>
-					<th>Domain</th>
-					<th>Description</th>
-					<th>Last connected</th>
-					<th class="text-right">Now</th>
-					<th class="text-right">In</th>
-					<th class="text-right">Out</th>
-					<th class="text-right">Requests</th>
-					<th class="text-right"><span class="sr-only">Actions</span></th>
-				</tr>
-			</thead>
-			<tbody>
-				{#each filtered as t (t.name)}
+
+	{#if error}<div class="mb-4"><ErrorBox message={error} retry={load} /></div>{/if}
+
+	{#if !tunnels}
+		{#if !error}<Spinner />{/if}
+	{:else if tunnels.length === 0}
+		<div class="card px-6 py-12 text-center">
+			<p class="font-medium">No tunnels yet</p>
+			{#if can('tunnels:write')}
+				<p class="mt-1 text-sm text-muted">Create one to get a connector token.</p>
+				<button class="btn btn-primary mt-4" onclick={() => (createOpen = true)}>New tunnel</button>
+			{/if}
+		</div>
+	{:else}
+		<div class="card overflow-x-auto">
+			<table class="table">
+				<thead>
 					<tr>
-						<td>
-							<a
-								class="font-medium text-accent hover:underline"
-								href={resolve('/tunnels/[name]', { name: t.name })}
-							>
-								{t.name}
-							</a>
-						</td>
-						<td><StatusBadge online={t.online} /></td>
-						<td>
-							<a
-								class="font-mono text-xs hover:underline"
-								href="https://{t.domain}"
-								target="_blank"
-								rel="noopener noreferrer"
-							>
-								{t.domain} ↗
-							</a>
-						</td>
-						<td class="max-w-64 truncate text-muted" title={t.description}>
-							{t.description || '—'}
-						</td>
-						<td class="whitespace-nowrap" title={datetime(t.last_connected_at)}>
-							{t.online ? 'now' : relative(t.last_connected_at, clock.now)}
-						</td>
-						<td class="text-right text-xs whitespace-nowrap tabular-nums">
-							{#if t.online}
-								↓ {rate(t.rate.bytes_in)}<br />↑ {rate(t.rate.bytes_out)}
-							{:else}
-								<span class="text-muted">—</span>
-							{/if}
-						</td>
-						<td class="text-right whitespace-nowrap tabular-nums">{bytes(t.totals.bytes_in)}</td>
-						<td class="text-right whitespace-nowrap tabular-nums">{bytes(t.totals.bytes_out)}</td>
-						<td class="text-right tabular-nums">{num(t.totals.requests)}</td>
-						<td class="text-right whitespace-nowrap">
-							<a class="btn btn-sm" href={resolve('/tunnels/[name]', { name: t.name })}>Details</a>
-							<button class="btn btn-sm" disabled={!t.online} onclick={() => ask('disconnect', t)}>
-								Disconnect
-							</button>
-							<button class="btn btn-sm text-danger" onclick={() => ask('delete', t)}>
-								Delete
-							</button>
-						</td>
+						<th>Name</th>
+						<th>Status</th>
+						<th>Domain</th>
+						<th>Description</th>
+						<th>Last connected</th>
+						<th class="text-right">Now</th>
+						<th class="text-right">In</th>
+						<th class="text-right">Out</th>
+						<th class="text-right">Requests</th>
+						<th class="text-right"><span class="sr-only">Actions</span></th>
 					</tr>
-				{:else}
-					<tr>
-						<td colspan="10" class="py-8 text-center text-muted">No tunnels match the filter.</td>
-					</tr>
-				{/each}
-			</tbody>
-		</table>
-	</div>
-{/if}
+				</thead>
+				<tbody>
+					{#each filtered as t (t.name)}
+						<tr>
+							<td>
+								<a
+									class="font-medium text-accent hover:underline"
+									href={resolve('/tunnels/[name]', { name: t.name })}
+								>
+									{t.name}
+								</a>
+							</td>
+							<td><StatusBadge online={t.online} /></td>
+							<td>
+								<a
+									class="font-mono text-xs hover:underline"
+									href="https://{t.domain}"
+									target="_blank"
+									rel="noopener noreferrer"
+								>
+									{t.domain} ↗
+								</a>
+							</td>
+							<td class="max-w-64 truncate text-muted" title={t.description}>
+								{t.description || '—'}
+							</td>
+							<td class="whitespace-nowrap" title={datetime(t.last_connected_at)}>
+								{t.online ? 'now' : relative(t.last_connected_at, clock.now)}
+							</td>
+							<td class="text-right text-xs whitespace-nowrap tabular-nums">
+								{#if t.online}
+									↓ {rate(t.rate.bytes_in)}<br />↑ {rate(t.rate.bytes_out)}
+								{:else}
+									<span class="text-muted">—</span>
+								{/if}
+							</td>
+							<td class="text-right whitespace-nowrap tabular-nums">{bytes(t.totals.bytes_in)}</td>
+							<td class="text-right whitespace-nowrap tabular-nums">{bytes(t.totals.bytes_out)}</td>
+							<td class="text-right tabular-nums">{num(t.totals.requests)}</td>
+							<td class="text-right whitespace-nowrap">
+								<a class="btn btn-sm" href={resolve('/tunnels/[name]', { name: t.name })}>
+									Details
+								</a>
+								{#if can('tunnels:write')}
+									<button
+										class="btn btn-sm"
+										disabled={!t.online}
+										onclick={() => ask('disconnect', t)}
+									>
+										Disconnect
+									</button>
+									<button class="btn btn-sm text-danger" onclick={() => ask('delete', t)}>
+										Delete
+									</button>
+								{/if}
+							</td>
+						</tr>
+					{:else}
+						<tr>
+							<td colspan="10" class="py-8 text-center text-muted">No tunnels match the filter.</td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		</div>
+	{/if}
+</RequireScope>
 
 <CreateTunnelDialog bind:open={createOpen} oncreated={load} />
 

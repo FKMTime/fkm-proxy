@@ -1,4 +1,4 @@
-import type { Me, Range, ServerInfo } from './types';
+import type { Me, Range, Scope, ServerInfo } from './types';
 import { RANGES } from './types';
 
 /** Global auth problems: 401 → session expired overlay, 403 → banner. */
@@ -11,6 +11,11 @@ export const session = $state<{ me: Me | null; server: ServerInfo | null }>({
 	me: null,
 	server: null
 });
+
+/** Whether the signed-in identity holds a scope (false until /me has loaded). */
+export function can(scope: Scope): boolean {
+	return session.me?.scopes.includes(scope) ?? false;
+}
 
 const RANGE_KEY = 'fkm-panel.range';
 

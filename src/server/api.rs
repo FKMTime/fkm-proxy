@@ -7,7 +7,7 @@ use crate::{
     db::{self, DbError},
     names::NameError,
     state::AppState,
-    stats::{self, Range, Series, TopTunnel},
+    stats::{self, Range, Rate, Series, TopTunnel},
     tunnels::{Tunnel, TunnelError},
 };
 use axum::{
@@ -329,6 +329,7 @@ struct Overview {
     series: Series,
     tunnels_total: usize,
     connectors_online: usize,
+    rate: Rate,
     top_tunnels: Vec<TopTunnel>,
 }
 
@@ -352,6 +353,7 @@ async fn overview_stats(
         series,
         tunnels_total: routes.iter().count(),
         connectors_online: routes.connectors_online(),
+        rate: routes.live_rate(),
         top_tunnels,
     }))
 }

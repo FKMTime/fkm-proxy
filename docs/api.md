@@ -76,7 +76,8 @@ characters.
     "redirect_ssl": true,
     "ssh_enabled": false
   },
-  "totals": { "bytes_in": 123, "bytes_out": 456, "requests": 7 }
+  "totals": { "bytes_in": 123, "bytes_out": 456, "requests": 7 },
+  "rate": { "bytes_in": 2048, "bytes_out": 51200 }
 }
 ```
 
@@ -88,6 +89,9 @@ characters.
 - `totals` count since the tunnel was created: `bytes_in` = bytes from visitors
   to the connector, `bytes_out` = bytes from the connector to visitors,
   `requests` = proxied connections (HTTP/HTTPS connections and SSH sessions).
+- `rate`: live throughput in bytes per second (integers), averaged over the
+  last ~5 s and updated every second; zeros when offline or idle. Polling
+  `GET /tunnels` every few seconds is cheap and is how the panel shows it.
 - The connector token is **not** part of this object. It is returned only by
   create, rotate and `GET /tunnels/{name}/token`.
 
@@ -151,7 +155,7 @@ continuous.
 
 | Method | Path | Role | Response |
 |---|---|---|---|
-| GET | `/stats?range=24h\|7d\|30d` | tunnels | `{ "range", "bucket_seconds", "series": [Point], "totals": {…}, "tunnels_total": 3, "connectors_online": 1, "top_tunnels": [{ "name", "bytes_in", "bytes_out", "requests" }] }` (top 10 by bytes in+out over the range) |
+| GET | `/stats?range=24h\|7d\|30d` | tunnels | `{ "range", "bucket_seconds", "series": [Point], "totals": {…}, "tunnels_total": 3, "connectors_online": 1, "rate": { "bytes_in", "bytes_out" }, "top_tunnels": [{ "name", "bytes_in", "bytes_out", "requests" }] }` (top 10 by bytes in+out over the range; `rate` is the sum of the tunnels' live rates) |
 
 ### API keys (admin)
 

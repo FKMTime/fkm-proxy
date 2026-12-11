@@ -5,7 +5,7 @@ use crate::{
     names::{NameError, NameRules},
     routes::ConnectorInfo,
     state::AppState,
-    stats::{self, Totals},
+    stats::{self, Rate, Totals},
 };
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
@@ -43,6 +43,7 @@ pub struct Tunnel {
     pub online: bool,
     pub connector: Option<ConnectorInfo>,
     pub totals: Totals,
+    pub rate: Rate,
 }
 
 struct TunnelRow {
@@ -88,18 +89,23 @@ impl AppState {
         let tunnels = self.db.call(load_tokens).await?;
         let count = tunnels.len();
         let mut routes = self.routes_mut();
-        for (name, token) in tunnels {
-            routes.insert(name, token);
+        for (name, token, totals) in tunnels {
+            routes.insert(name, token, totals);
         }
         Ok(count)
     }
 
-    /// Joins a database row with live state (connector, unflushed traffic).
+    /// Joins a database row with live state. The route's counters hold the
+    /// lifetime totals, flushed or not; the row is only a fallback.
     fn view(&self, row: TunnelRow) -> Tunnel {
         let routes = self.routes();
         let route = routes.get(&row.name);
         let connector = route.and_then(|r| r.connector.as_ref().map(|c| c.info.clone()));
-        let unflushed = route.map(|r| r.counters.snapshot()).unwrap_or_default();
+        let totals = route.map_or(row.totals, |r| r.counters.snapshot());
+        let rate = match (route, &connector) {
+            (Some(r), Some(_)) => r.counters.rate(),
+            _ => Rate::default(),
+        };
         Tunnel {
             domain: self.rules.domain_of(&row.name),
             name: row.name,
@@ -108,7 +114,8 @@ impl AppState {
             last_connected_at: row.last_connected_at.map(db::to_datetime),
             online: connector.is_some(),
             connector,
-            totals: row.totals + unflushed,
+            totals,
+            rate,
         }
     }
 
@@ -145,7 +152,8 @@ impl AppState {
         if !inserted {
             return Err(TunnelError::Exists(name.to_owned()));
         }
-        self.routes_mut().insert(name.to_owned(), token);
+        self.routes_mut()
+            .insert(name.to_owned(), token, Totals::default());
         Ok((self.get_tunnel(name).await?, token))
     }
 
@@ -258,10 +266,14 @@ impl AppState {
     }
 }
 
-fn load_tokens(conn: &mut Connection) -> rusqlite::Result<Vec<(String, u128)>> {
-    conn.prepare("SELECT name, token FROM tunnels")?
+fn load_tokens(conn: &mut Connection) -> rusqlite::Result<Vec<(String, u128, Totals)>> {
+    conn.prepare("SELECT name, token, bytes_in, bytes_out, requests FROM tunnels")?
         .query_map([], |row| {
-            Ok((row.get(0)?, db::parse_token(1, row.get(1)?)?))
+            Ok((
+                row.get(0)?,
+                db::parse_token(1, row.get(1)?)?,
+                stats::totals_from(row, 2)?,
+            ))
         })?
         .collect()
 }
@@ -412,7 +424,11 @@ mod tests {
         assert!(dir.join("domains.json.imported").exists());
 
         let tokens = db.call(load_tokens).await.unwrap();
-        assert!(tokens.contains(&("debica".into(), u128::MAX)));
+        assert!(
+            tokens
+                .iter()
+                .any(|(n, t, _)| n == "debica" && *t == u128::MAX)
+        );
 
         // A second run is a no-op: the file is gone.
         assert!(

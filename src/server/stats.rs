@@ -6,15 +6,15 @@ use chrono::{DateTime, Utc};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io,
     pin::Pin,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
     task::{Context, Poll},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
@@ -22,6 +22,8 @@ const MINUTE: i64 = 60;
 const HOUR: i64 = 3600;
 const MINUTE_RETENTION: i64 = 48 * HOUR;
 const HOUR_RETENTION: i64 = 400 * 24 * HOUR;
+/// Live rates average over this window.
+const RATE_WINDOW: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct Totals {
@@ -48,15 +50,79 @@ impl std::ops::Add for Totals {
     }
 }
 
-/// Traffic not yet flushed to the database.
+impl std::ops::Sub for Totals {
+    type Output = Self;
+
+    fn sub(self, rhs: Self) -> Self {
+        Self {
+            bytes_in: self.bytes_in.saturating_sub(rhs.bytes_in),
+            bytes_out: self.bytes_out.saturating_sub(rhs.bytes_out),
+            requests: self.requests.saturating_sub(rhs.requests),
+        }
+    }
+}
+
+/// Bytes per second.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct Rate {
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+}
+
+impl std::ops::Add for Rate {
+    type Output = Self;
+
+    fn add(self, rhs: Self) -> Self {
+        Self {
+            bytes_in: self.bytes_in + rhs.bytes_in,
+            bytes_out: self.bytes_out + rhs.bytes_out,
+        }
+    }
+}
+
+/// Average rate between two snapshots taken `seconds` apart.
+fn rate_between(older: Totals, newer: Totals, seconds: f64) -> Rate {
+    if seconds <= 0.0 {
+        return Rate::default();
+    }
+    let per_second = |bytes: u64| (bytes as f64 / seconds).round() as u64;
+    let delta = newer - older;
+    Rate {
+        bytes_in: per_second(delta.bytes_in),
+        bytes_out: per_second(delta.bytes_out),
+    }
+}
+
+#[derive(Debug, Default)]
+struct RateWindow {
+    samples: VecDeque<(Instant, Totals)>,
+    current: Rate,
+}
+
+/// Lifetime traffic of a tunnel. The counters only grow; the minute flush
+/// writes the difference to the `flushed` mark, so totals never jump.
 #[derive(Debug, Default)]
 pub struct Counters {
     bytes_in: AtomicU64,
     bytes_out: AtomicU64,
     requests: AtomicU64,
+    /// What the database holds; only the sampler changes it.
+    flushed: Mutex<Totals>,
+    rate: Mutex<RateWindow>,
 }
 
 impl Counters {
+    /// Counters continuing from `totals` already stored in the database.
+    pub fn new(totals: Totals) -> Self {
+        Self {
+            bytes_in: AtomicU64::new(totals.bytes_in),
+            bytes_out: AtomicU64::new(totals.bytes_out),
+            requests: AtomicU64::new(totals.requests),
+            flushed: Mutex::new(totals),
+            rate: Mutex::default(),
+        }
+    }
+
     pub fn add_request(&self) {
         self.requests.fetch_add(1, Ordering::Relaxed);
     }
@@ -69,12 +135,38 @@ impl Counters {
         }
     }
 
-    fn take(&self) -> Totals {
-        Totals {
-            bytes_in: self.bytes_in.swap(0, Ordering::Relaxed),
-            bytes_out: self.bytes_out.swap(0, Ordering::Relaxed),
-            requests: self.requests.swap(0, Ordering::Relaxed),
+    /// The current snapshot and what it adds over the flushed mark.
+    fn unflushed(&self) -> (Totals, Totals) {
+        let snapshot = self.snapshot();
+        let flushed = *self.flushed.lock().unwrap_or_else(PoisonError::into_inner);
+        (snapshot, snapshot - flushed)
+    }
+
+    fn mark_flushed(&self, snapshot: Totals) {
+        *self.flushed.lock().unwrap_or_else(PoisonError::into_inner) = snapshot;
+    }
+
+    /// Adds a sample and recomputes the rate over the last [`RATE_WINDOW`].
+    fn sample_rate(&self, now: Instant) {
+        let snapshot = self.snapshot();
+        let mut window = self.rate.lock().unwrap_or_else(PoisonError::into_inner);
+        window.samples.push_back((now, snapshot));
+        while window
+            .samples
+            .front()
+            .is_some_and(|(at, _)| now.duration_since(*at) > RATE_WINDOW)
+        {
+            window.samples.pop_front();
         }
+        let (first_at, first) = window.samples[0];
+        window.current = rate_between(first, snapshot, (now - first_at).as_secs_f64());
+    }
+
+    pub fn rate(&self) -> Rate {
+        self.rate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .current
     }
 }
 
@@ -149,43 +241,65 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for CountingStream<S> {
     }
 }
 
-/// One minute of samples, ready to be written.
+/// One minute of deltas, ready to be written.
 pub struct Sample {
     ts: i64,
     tunnels: Vec<(String, Totals, bool)>,
     connectors_online: usize,
 }
 
+/// Snapshots to mark as flushed once the sample is written.
+type FlushMarks = Vec<(Arc<Counters>, Totals)>;
+
 impl AppState {
-    fn take_sample(&self, ts: i64) -> Sample {
+    fn take_sample(&self, ts: i64) -> (Sample, FlushMarks) {
         let routes = self.routes();
-        let tunnels = routes
-            .iter()
-            .map(|(name, r)| (name.clone(), r.counters.take(), r.connector.is_some()))
-            .collect();
-        Sample {
+        let mut tunnels = Vec::new();
+        let mut marks = Vec::new();
+        for (name, route) in routes.iter() {
+            let (snapshot, delta) = route.counters.unflushed();
+            tunnels.push((name.clone(), delta, route.connector.is_some()));
+            marks.push((route.counters.clone(), snapshot));
+        }
+        let sample = Sample {
             ts,
             tunnels,
             connectors_online: routes.connectors_online(),
-        }
+        };
+        (sample, marks)
     }
 
     /// Writes the traffic counted since the last flush into minute `ts`.
+    /// On failure the marks stay, so the next flush retries the traffic.
     pub async fn flush_stats(&self, ts: i64) {
-        let sample = self.take_sample(ts);
-        if let Err(e) = self.db.call(move |conn| write_sample(conn, &sample)).await {
-            tracing::error!("Failed to write traffic stats: {e}");
+        let (sample, marks) = self.take_sample(ts);
+        match self.db.call(move |conn| write_sample(conn, &sample)).await {
+            Ok(()) => marks
+                .into_iter()
+                .for_each(|(c, snapshot)| c.mark_flushed(snapshot)),
+            Err(e) => tracing::error!("Failed to write traffic stats: {e}"),
+        }
+    }
+
+    fn sample_rates(&self, now: Instant) {
+        for (_, route) in self.routes().iter() {
+            route.counters.sample_rate(now);
         }
     }
 }
 
-/// Flushes counters at every minute boundary.
+/// Every second updates the live rates; at each minute boundary flushes
+/// the counters to the database.
 pub async fn run_sampler(state: AppState) {
+    let mut ticker = tokio::time::interval(Duration::from_secs(1));
+    let mut next_minute = align(db::now(), MINUTE) + MINUTE;
     loop {
-        let next_minute = align(db::now(), MINUTE) + MINUTE;
-        let wait_ms = next_minute * 1000 - Utc::now().timestamp_millis();
-        tokio::time::sleep(Duration::from_millis(wait_ms.max(0) as u64)).await;
-        state.flush_stats(next_minute - MINUTE).await;
+        ticker.tick().await;
+        state.sample_rates(Instant::now());
+        if db::now() >= next_minute {
+            state.flush_stats(next_minute - MINUTE).await;
+            next_minute = align(db::now(), MINUTE) + MINUTE;
+        }
     }
 }
 
@@ -580,8 +694,94 @@ mod tests {
         visitor.read_exact(&mut buf).await.unwrap();
         visitor.write_all(b"abc").await.unwrap();
 
-        let t = counters.take();
+        let t = counters.snapshot();
         assert_eq!((t.bytes_in, t.bytes_out), (5, 3));
-        assert!(counters.snapshot().is_zero());
+    }
+
+    #[test]
+    fn totals_stay_exact_across_flushes_with_concurrent_traffic() {
+        let counters = Arc::new(Counters::new(Totals {
+            bytes_in: 1000,
+            ..Totals::default()
+        }));
+        let writers: Vec<_> = (0..4)
+            .map(|_| {
+                let c = counters.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..50_000 {
+                        c.bytes_in.fetch_add(1, Ordering::Relaxed);
+                        c.add_request();
+                    }
+                })
+            })
+            .collect();
+
+        // The sampler: what the database holds plus the unflushed delta must
+        // always equal the live snapshot, never more, never less.
+        let mut stored = Totals {
+            bytes_in: 1000,
+            ..Totals::default()
+        };
+        let flush = |stored: &mut Totals| {
+            let (snapshot, delta) = counters.unflushed();
+            *stored = *stored + delta;
+            counters.mark_flushed(snapshot);
+            assert_eq!(*stored, snapshot);
+        };
+        while !writers.iter().all(|w| w.is_finished()) {
+            flush(&mut stored);
+        }
+        writers.into_iter().for_each(|w| w.join().unwrap());
+        flush(&mut stored);
+
+        assert_eq!(stored.bytes_in, 1000 + 200_000);
+        assert_eq!(stored.requests, 200_000);
+        assert_eq!(counters.unflushed().1, Totals::default());
+    }
+
+    #[test]
+    fn rate_averages_over_window_and_drops_to_zero_when_idle() {
+        let counters = Counters::default();
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+
+        counters.sample_rate(at(0));
+        assert_eq!(counters.rate(), Rate::default());
+        for s in 1..=5 {
+            counters.bytes_in.fetch_add(1000, Ordering::Relaxed);
+            counters.bytes_out.fetch_add(100, Ordering::Relaxed);
+            counters.sample_rate(at(s));
+        }
+        assert_eq!(
+            counters.rate(),
+            Rate {
+                bytes_in: 1000,
+                bytes_out: 100
+            }
+        );
+
+        // A burst is averaged over the window, then ages out.
+        counters.bytes_in.fetch_add(10_000, Ordering::Relaxed);
+        counters.sample_rate(at(6));
+        assert_eq!(counters.rate().bytes_in, (4000 + 10_000) / 5);
+        for s in 7..=11 {
+            counters.sample_rate(at(s));
+        }
+        assert_eq!(counters.rate(), Rate::default());
+
+        assert_eq!(
+            rate_between(
+                Totals::default(),
+                Totals {
+                    bytes_in: 3,
+                    ..Totals::default()
+                },
+                2.0
+            ),
+            Rate {
+                bytes_in: 2,
+                bytes_out: 0
+            }
+        );
     }
 }

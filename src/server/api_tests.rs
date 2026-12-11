@@ -167,6 +167,7 @@ async fn create_rotate_delete_flow() {
         tunnel["totals"],
         json!({ "bytes_in": 0, "bytes_out": 0, "requests": 0 })
     );
+    assert_eq!(tunnel["rate"], json!({ "bytes_in": 0, "bytes_out": 0 }));
     let token = body["token"].as_str().unwrap().to_owned();
     assert_eq!(state.tunnel_token("wls").unwrap().to_string(), token);
 
@@ -217,6 +218,13 @@ async fn create_rotate_delete_flow() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["bucket_seconds"], 3600);
     assert_eq!(body["series"].as_array().unwrap().len(), 168);
+
+    let (status, _, body) = req(Method::GET, "/api/v1/stats")
+        .bearer(&key)
+        .send(&app)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["rate"], json!({ "bytes_in": 0, "bytes_out": 0 }));
 
     let (status, _, _) = req(Method::GET, "/api/v1/stats?range=1y")
         .bearer(&key)

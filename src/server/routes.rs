@@ -1,7 +1,7 @@
 //! In-memory routing table: tunnel name -> token, live connector and traffic
 //! counters. The database is the source of truth; this is the hot-path copy.
 
-use crate::stats::Counters;
+use crate::stats::{Counters, Rate, Totals};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::{collections::HashMap, net::SocketAddr, sync::Arc};
@@ -65,12 +65,13 @@ pub struct Routes {
 }
 
 impl Routes {
-    pub fn insert(&mut self, name: String, token: u128) {
+    /// `totals` is the traffic already stored for the tunnel.
+    pub fn insert(&mut self, name: String, token: u128, totals: Totals) {
         self.by_name.insert(
             name,
             Route {
                 token,
-                counters: Arc::default(),
+                counters: Arc::new(Counters::new(totals)),
                 connector: None,
             },
         );
@@ -141,6 +142,14 @@ impl Routes {
         }
     }
 
+    /// Sum of the live rates of tunnels with a connector.
+    pub fn live_rate(&self) -> Rate {
+        self.by_name
+            .values()
+            .filter(|r| r.connector.is_some())
+            .fold(Rate::default(), |acc, r| acc + r.counters.rate())
+    }
+
     pub fn connectors_online(&self) -> usize {
         self.by_name
             .values()
@@ -172,7 +181,7 @@ pub mod tests {
     #[test]
     fn stale_connection_does_not_detach_newer_one() {
         let mut routes = Routes::default();
-        routes.insert("wls".into(), 7);
+        routes.insert("wls".into(), 7, Totals::default());
 
         let (old_id, replaced) = routes.attach("wls", 7, sender(), info()).unwrap();
         assert!(replaced.is_none());
@@ -196,7 +205,7 @@ pub mod tests {
     #[test]
     fn attach_rejects_rotated_token() {
         let mut routes = Routes::default();
-        routes.insert("wls".into(), 7);
+        routes.insert("wls".into(), 7, Totals::default());
         routes.attach("wls", 7, sender(), info()).unwrap();
 
         let dropped = routes.set_token("wls", 8);
@@ -208,8 +217,8 @@ pub mod tests {
     #[test]
     fn find_by_hmac_and_token() {
         let mut routes = Routes::default();
-        routes.insert("a".into(), 1);
-        routes.insert("b".into(), 2);
+        routes.insert("a".into(), 1, Totals::default());
+        routes.insert("b".into(), 2, Totals::default());
         let nonce = [9u8; 32];
         let hmac = fkm_proxy::utils::compute_token_hmac(2, &nonce);
 

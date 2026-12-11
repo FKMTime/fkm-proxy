@@ -70,6 +70,16 @@ struct ConnectionOpener {
     tls_connector: Arc<TlsConnector>,
 }
 
+/// Limit for connecting and authenticating the connector, and for opening a
+/// tunnel stream.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+async fn by<F: std::future::Future>(deadline: Instant, f: F) -> Result<F::Output> {
+    tokio::time::timeout_at(deadline, f)
+        .await
+        .map_err(|_| anyhow!("timed out connecting to the server"))
+}
+
 pub async fn spawn_connector(options: Options) {
     loop {
         if let Err(e) = connector(&options).await {
@@ -120,12 +130,18 @@ async fn connector(options: &Options) -> Result<()> {
         tls_connector: Arc::new(connector),
     };
 
+    // Everything up to the welcome packet shares one deadline. Unbounded, a
+    // redial during an outage sat in SYN/Initial retransmit backoff (QUIC until
+    // its 30 s idle timeout) long after the network came back.
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+
     if options.quic {
         opener.quic_connection = Some(
-            opener
-                .quic_endpoint
-                .connect(options.proxy, "proxy.lan")?
-                .await?,
+            by(
+                deadline,
+                opener.quic_endpoint.connect(options.proxy, "proxy.lan")?,
+            )
+            .await??,
         );
     }
 
@@ -135,9 +151,8 @@ async fn connector(options: &Options) -> Result<()> {
             .quic_connection
             .as_ref()
             .ok_or(anyhow!("Quic Connection ref get"))?;
-        let quic_bi = connection
-            .open_bi()
-            .await
+        let quic_bi = by(deadline, connection.open_bi())
+            .await?
             .map_err(|e| anyhow!("failed to open stream: {}", e))?;
 
         let stream_id_bytes = u64::from(quic_bi.0.id()).to_le_bytes();
@@ -148,15 +163,16 @@ async fn connector(options: &Options) -> Result<()> {
 
         (ConnectorStream::Quic(quic_bi), nonce)
     } else {
-        let stream = TcpStream::connect(&options.proxy).await?;
+        let stream = by(deadline, TcpStream::connect(&options.proxy)).await??;
         stream.set_nodelay(true)?;
-        let stream = opener
-            .tls_connector
-            .connect(
+        let stream = by(
+            deadline,
+            opener.tls_connector.connect(
                 rustls::pki_types::ServerName::try_from("proxy.lan")?,
                 stream,
-            )
-            .await?;
+            ),
+        )
+        .await??;
 
         let nonce: [u8; 32] =
             stream
@@ -179,8 +195,8 @@ async fn connector(options: &Options) -> Result<()> {
         version: PROTOCOL_VERSION,
     };
 
-    stream.write_all(&hello_packet.to_buf()).await?;
-    let res = stream.read_exact(&mut buf).await;
+    by(deadline, stream.write_all(&hello_packet.to_buf())).await??;
+    let res = by(deadline, stream.read_exact(&mut buf)).await?;
     if res.is_err() {
         tracing::error!("Connector read error: {res:?}. Closing connection.");
         return Ok(());
@@ -189,7 +205,7 @@ async fn connector(options: &Options) -> Result<()> {
     match packet.packet_type {
         ConnectorPacketType::ConnectorConnected => {}
         ConnectorPacketType::Close => {
-            let reason = read_string_from_stream(&mut stream, 256).await?;
+            let reason = by(deadline, read_string_from_stream(&mut stream, 256)).await??;
             tracing::error!("Closing connector! Close reason: {reason}");
             if packet.exit {
                 tracing::warn!("Exiting app!");
@@ -204,9 +220,9 @@ async fn connector(options: &Options) -> Result<()> {
         }
     }
 
-    let nonssl_port = stream.read_u16().await?;
-    let ssl_port = stream.read_u16().await?;
-    let domain = read_string_from_stream(&mut stream, 256).await?;
+    let nonssl_port = by(deadline, stream.read_u16()).await??;
+    let ssl_port = by(deadline, stream.read_u16()).await??;
+    let domain = by(deadline, read_string_from_stream(&mut stream, 256)).await??;
     tracing::info!(
         "Access through:\n - http://{domain}:{nonssl_port}\n - https://{domain}:{ssl_port}"
     );
@@ -359,8 +375,11 @@ async fn spawn_tunnel(
     request_time: Instant,
     tunnel_id: u128,
 ) -> Result<()> {
-    let mut tunnel_stream =
-        establish_connection(opener, settings.token, tunnel_id, &settings, request_time).await?;
+    let mut tunnel_stream = by(
+        request_time + CONNECT_TIMEOUT,
+        establish_connection(opener, settings.token, tunnel_id, &settings, request_time),
+    )
+    .await??;
 
     if settings.serve_files {
         _ = super::serve::serve_files(&mut tunnel_stream, settings.files_index, &settings.consts)
@@ -408,8 +427,11 @@ async fn spawn_ssh_tunnel(
         return Err(anyhow!("Ssh tunnel not enabled by client!"));
     };
 
-    let mut tunnel_stream =
-        establish_connection(opener, settings.token, tunnel_id, &settings, request_time).await?;
+    let mut tunnel_stream = by(
+        request_time + CONNECT_TIMEOUT,
+        establish_connection(opener, settings.token, tunnel_id, &settings, request_time),
+    )
+    .await??;
 
     let mut header_buf = [0; SshPacketHeader::HEADER_LENGTH];
     let mut buf = [0u8; 4096];

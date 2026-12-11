@@ -234,6 +234,10 @@ async fn connector(options: &Options) -> Result<()> {
                 } else if packet.packet_type == ConnectorPacketType::Close {
                     let reason = read_string_from_stream(&mut stream, 256).await?;
                     tracing::error!("Closing connector! Close reason: {reason}");
+                    if packet.exit {
+                        tracing::warn!("Exiting app!");
+                        std::process::exit(0);
+                    }
                     return Ok(());
                 }
 

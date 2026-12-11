@@ -8,7 +8,8 @@ use std::{collections::HashMap, net::SocketAddr, sync::Arc};
 use subtle::ConstantTimeEq;
 
 pub enum TunnelRequest {
-    Close(String),
+    /// `exit` asks the client process to stop instead of reconnecting.
+    Close { reason: String, exit: bool },
     Request {
         ssl: bool,
         ssh: bool,
@@ -48,7 +49,19 @@ pub struct LiveConnector {
 impl LiveConnector {
     /// Asks the connector loop to send a Close packet and exit.
     pub fn close(&self, reason: &str) {
-        _ = self.sender.send(TunnelRequest::Close(reason.to_owned()));
+        _ = self.sender.send(TunnelRequest::Close {
+            reason: reason.to_owned(),
+            exit: false,
+        });
+    }
+
+    /// Closes a connector another client replaced. The old client must stop:
+    /// if it reconnected, the two would keep replacing each other.
+    pub fn replaced(&self) {
+        _ = self.sender.send(TunnelRequest::Close {
+            reason: "Other connector connected!".to_owned(),
+            exit: true,
+        });
     }
 }
 

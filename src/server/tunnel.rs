@@ -269,7 +269,7 @@ async fn run_connector(
         return;
     };
     if let Some(old) = replaced {
-        old.close("Other connector connected!");
+        old.replaced();
     }
     state.mark_connected(name).await;
     tracing::info!("Connector for {domain} connected from {peer} ({transport:?})");
@@ -343,9 +343,10 @@ where
     loop {
         tokio::select! {
             req = rx.recv() => match req {
-                Some(TunnelRequest::Close(reason)) => {
+                Some(TunnelRequest::Close { reason, exit }) => {
                     let packet = ConnectorPacket {
                         packet_type: ConnectorPacketType::Close,
+                        exit,
                         ..Default::default()
                     };
                     _ = write_with_timeout(stream, &packet.to_buf()).await;
@@ -684,7 +685,11 @@ mod tests {
             client.write_u8(PONG).await.unwrap();
         }
 
-        tx.send(TunnelRequest::Close("bye".into())).unwrap();
+        tx.send(TunnelRequest::Close {
+            reason: "bye".into(),
+            exit: false,
+        })
+        .unwrap();
         assert_eq!(
             loop_task.await.unwrap().unwrap(),
             LoopEnd::Closed("bye".into())

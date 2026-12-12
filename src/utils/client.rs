@@ -1,5 +1,7 @@
 use anyhow::{Result, anyhow};
-use quinn::{ClientConfig, Connection, Endpoint, crypto::rustls::QuicClientConfig};
+use quinn::{
+    ClientConfig, Connection, Endpoint, TransportConfig, crypto::rustls::QuicClientConfig,
+};
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::Arc,
@@ -78,6 +80,13 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// after its last pong; waiting longer than that only delays the redial.
 const PING_DEADLINE: Duration = Duration::from_secs(25);
 
+/// QUIC keep-alive from the connector. The server can only follow a NAT
+/// rebinding (the connector's public port changes) once a packet arrives from
+/// the new address, and an idle connector sends nothing on its own: the
+/// server's pings and tunnel requests go to the dead mapping, so requests hung
+/// until the server gave up on the connector. This bounds that wait.
+const QUIC_KEEP_ALIVE: Duration = Duration::from_secs(2);
+
 async fn by<F: std::future::Future>(deadline: Instant, f: F) -> Result<F::Output> {
     tokio::time::timeout_at(deadline, f)
         .await
@@ -115,12 +124,16 @@ async fn connector(options: &Options) -> Result<()> {
         };
 
     let mut endpoint = Endpoint::client(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0))?;
-    endpoint.set_default_client_config(ClientConfig::new(Arc::new(QuicClientConfig::try_from(
+    let mut quic_config = ClientConfig::new(Arc::new(QuicClientConfig::try_from(
         rustls::ClientConfig::builder()
             .dangerous()
             .with_custom_certificate_verifier(quic_verifier)
             .with_no_client_auth(),
-    )?)));
+    )?));
+    let mut transport = TransportConfig::default();
+    transport.keep_alive_interval(Some(QUIC_KEEP_ALIVE));
+    quic_config.transport_config(Arc::new(transport));
+    endpoint.set_default_client_config(quic_config);
 
     let config = tokio_rustls::rustls::ClientConfig::builder()
         .dangerous()

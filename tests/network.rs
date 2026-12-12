@@ -166,11 +166,16 @@ async fn fin_recovers_tcp() {
 }
 
 /// QUIC "cut" = NAT rebinding: the client's packets arrive from a new port.
+/// The link is idle when it rebinds, so the server only learns the new port
+/// once the connector sends something on its own.
 #[tokio::test(flavor = "multi_thread")]
 async fn nat_rebinding_quic() {
     limit!(30, async {
         let env = Env::start(Transport::Quic).await;
         env.hello().await.unwrap();
+        // Let the last ACKs land: a cut that beats them makes the client
+        // retransmit from the new port, which hides a silent connector.
+        tokio::time::sleep(Duration::from_millis(500)).await;
         env.relay.cut(Cut::Rst);
         wait_for(
             "tunnel works after rebinding",

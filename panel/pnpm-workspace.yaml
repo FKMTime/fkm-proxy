@@ -1,0 +1,12 @@
+# Refuse releases younger than 3 days at install time. Must stay below the
+# Dependabot cooldown (7 days) so a PR Dependabot opens is installable.
+# pnpm 11 defaults to one day; set explicitly so the 3 days don't depend on it.
+minimumReleaseAge: 4320
+# Lifecycle scripts run only for packages allowed here; everything else
+# installs inert.
+allowBuilds:
+  # The only package in the lockfile with an install script. It ships a
+  # prebuilt macOS binary (the script is a node-gyp fallback) and is an
+  # optional dependency of the dev server's file watcher, so it never needs
+  # to build.
+  fsevents: false

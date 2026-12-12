@@ -1,0 +1,115 @@
+# Dependency updates.
+#
+# Monthly and grouped, so a month of updates is one dev PR and one production
+# PR per ecosystem, plus a PR per major, instead of a dozen PRs each running
+# the full CI. The cooldown keeps a release out of a PR until it is a week old
+# (two for a major): hijacked releases are usually spotted and pulled within
+# days. Security updates ignore both the schedule and the cooldown and arrive
+# at once, grouped.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: monthly
+      day: monday # ignored for monthly; kept for readability
+      time: "06:00"
+      timezone: Europe/Warsaw
+    open-pull-requests-limit: 10
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+    groups:
+      dev-dependencies:
+        dependency-type: development
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+      production-minor-patch:
+        dependency-type: production
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+      # Security fixes arrive at once, regardless of schedule and cooldown;
+      # grouped, so a burst of advisories is one PR, not five CI runs.
+      security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+
+  # The management panel, embedded into the server binary at build time.
+  - package-ecosystem: npm
+    directory: "/panel"
+    schedule:
+      interval: monthly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Warsaw
+    open-pull-requests-limit: 10
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+    groups:
+      dev-tooling:
+        dependency-type: development
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+      production-minor-patch:
+        dependency-type: production
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+      security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Warsaw
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+
+  # The published images (/Dockerfile) and the nginx used for manual testing
+  # (/nginx-test-docker/run.sh). docker-compose.yml only pulls :latest tags,
+  # so there is nothing there to bump.
+  - package-ecosystem: docker
+    directories:
+      - "/"
+      - "/nginx-test-docker"
+    schedule:
+      interval: monthly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Warsaw
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+    groups:
+      docker:
+        patterns:
+          - "*"
+    ignore:
+      # The panel builds on the same Node as CI (22), and Dependabot offers
+      # odd, non-LTS majors too. Node upgrades move together, by hand.
+      - dependency-name: node
+        update-types:
+          - version-update:semver-major

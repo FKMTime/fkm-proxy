@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - master
+  # Dependabot auto-merge starts it after merging: a GITHUB_TOKEN merge fires
+  # no push workflows
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
